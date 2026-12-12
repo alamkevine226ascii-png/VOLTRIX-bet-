@@ -70,7 +70,7 @@ function saveLedger(slips: BetSlip[]): void {
   if (slips.length > MAX_SLIPS) {
     const rank = (s: BetSlip): number =>
       s.status === "void" ? 0 : s.status === "pending" ? 2 : 1;
-    slips = [...slips].sort((a, b) => rank(b) - rank(a) || a.recordedAt - b.recordedAt)
+    slips = [...slips].sort((a, b) => rank(b) - rank(a) || b.recordedAt - a.recordedAt)
       .slice(0, MAX_SLIPS);
   }
   persistSet(LEDGER_KEY, slips, 0); // Infinity : jamais d'expiration

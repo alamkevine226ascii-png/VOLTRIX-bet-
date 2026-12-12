@@ -238,14 +238,23 @@ function mapOdds(raw: RawOdds | undefined): EspnOdds | null {
   const total = raw.total;
   const hasML = !!(
     ml?.home?.close?.odds ||
+    ml?.home?.open?.odds ||
     ml?.away?.close?.odds ||
+    ml?.away?.open?.odds ||
     raw.drawOdds?.moneyLine !== undefined ||
-    ml?.draw?.close?.odds
+    ml?.draw?.close?.odds ||
+    ml?.draw?.open?.odds
   );
-  const hasTotal = !!(total?.over?.close?.line || total?.under?.close?.line || raw.overUnder !== undefined);
+  const hasTotal = !!(
+    total?.over?.close?.line ||
+    total?.over?.open?.line ||
+    total?.under?.close?.line ||
+    total?.under?.open?.line ||
+    raw.overUnder !== undefined
+  );
   return {
     provider: raw.provider?.name ?? "Bookmaker",
-    overUnderLine: raw.overUnder ?? parseLine(total?.over?.close?.line) ?? null,
+    overUnderLine: raw.overUnder ?? parseLine(total?.over?.close?.line) ?? parseLine(total?.over?.open?.line) ?? null,
     moneyline: {
       home: {
         open: americanToDecimal(parseAmerican(ml?.home?.open?.odds)),
@@ -264,12 +273,12 @@ function mapOdds(raw: RawOdds | undefined): EspnOdds | null {
     },
     total: {
       over: {
-        line: parseLine(total?.over?.close?.line),
+        line: parseLine(total?.over?.close?.line) ?? parseLine(total?.over?.open?.line),
         openOdds: americanToDecimal(parseAmerican(total?.over?.open?.odds)),
         closeOdds: americanToDecimal(parseAmerican(total?.over?.close?.odds)),
       },
       under: {
-        line: parseLine(total?.under?.close?.line),
+        line: parseLine(total?.under?.close?.line) ?? parseLine(total?.under?.open?.line),
         openOdds: americanToDecimal(parseAmerican(total?.under?.open?.odds)),
         closeOdds: americanToDecimal(parseAmerican(total?.under?.close?.odds)),
       },

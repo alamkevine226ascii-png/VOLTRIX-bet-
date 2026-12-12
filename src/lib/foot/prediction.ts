@@ -864,8 +864,12 @@ export function runEngine(input: EngineInput): MatchAnalysis {
   // Derby : match fermé, léger retrait offensif des deux côtés
   // (neutralisé en 'mix' — instrument d'ablation, plan V2→V3 étape 11).
   // v2.2 (backtest) : 0,92 → 0,88 (gain marginal −0,0003 log-loss,
-  // direction confirmée en test).
-  if (!ablateContext && input.isDerby) {
+  // direction confirmée en test). Calculé ici via detectDerby() sinon input.isDerby=false
+  // neutralisait ce modificateur en production.
+  const derby = detectDerby(homeTeam.name, awayTeam.name);
+  const isDerby = Boolean(input.isDerby) || derby.isDerby;
+  const derbyLabel = derby.label;
+  if (!ablateContext && isDerby) {
     lambdaHome *= 0.88;
     lambdaAway *= 0.88;
   }
@@ -946,11 +950,12 @@ export function runEngine(input: EngineInput): MatchAnalysis {
   const marketUnderOdds0 = odds?.total.under.closeOdds ?? odds?.total.under.openOdds ?? null;
   let gridMarkets: ExactMarkets;
   let gridIsCalibrated = false;
+  let cachedCal: ReturnType<typeof calibrateBivariate> | null = null;
   if (anchorLine0 !== null && marketOverOdds0 !== null && marketUnderOdds0 !== null) {
     const dm0 = deMarginOverUnder(marketOverOdds0, marketUnderOdds0);
     if (dm0) {
-      const cal0 = calibrateBivariate(lambdaHome, lambdaAway, BIVARIATE_RHO, anchorLine0, dm0.pOver, [1.5, 2.5, 3.5]);
-      const { l1, l2, l3 } = bivariateLambdas(cal0.scale * lambdaHome, cal0.scale * lambdaAway, BIVARIATE_RHO);
+      cachedCal = calibrateBivariate(lambdaHome, lambdaAway, BIVARIATE_RHO, anchorLine0, dm0.pOver, [1.5, 2.5, 3.5]);
+      const { l1, l2, l3 } = bivariateLambdas(cachedCal.scale * lambdaHome, cachedCal.scale * lambdaAway, BIVARIATE_RHO);
       gridMarkets = marketsFromGrid(bivariateGrid(l1, l2, l3), [1.5, 2.5, 3.5]);
       gridIsCalibrated = true;
     } else {
@@ -1051,26 +1056,14 @@ export function runEngine(input: EngineInput): MatchAnalysis {
   // brut overUnderLine et la ligne close divergent (rare), ce sont les cotes
   // close qui portent l'information : ancrer sur LEUR ligne, sinon la
   // dichotomie cale P(over L1) sur la proba marché d'une autre ligne L2.
-  const anchorLine = odds?.hasOdds ? (odds.total.over.line ?? odds.overUnderLine) : null;
-  const marketOverOdds = odds?.total.over.closeOdds ?? odds?.total.over.openOdds ?? null;
-  const marketUnderOdds = odds?.total.under.closeOdds ?? odds?.total.under.openOdds ?? null;
   let calScale: number | null = null;
-  let calNoGoal: number | null = null;
-  if (anchorLine !== null && marketOverOdds !== null && marketUnderOdds !== null) {
-    const dm = deMarginOverUnder(marketOverOdds, marketUnderOdds);
-    if (dm) {
-      // Nov. 2026 : la calibration passe par la grille BIVARIÉE — la
-      // corrélation λ3 est recalculée à chaque pas de dichotomie, le
-      // modèle reste cohérent avec lui-même après ancrage marché.
-      const cal = calibrateBivariate(lambdaHome, lambdaAway, BIVARIATE_RHO, anchorLine, dm.pOver, [1.5, 2.5, 3.5]);
-      calScale = cal.scale;
-      calNoGoal = cal.noGoal;
-      finalOverUnder = [1.5, 2.5, 3.5].map((line) => {
-        const o = round(cal.over[line], 4);
-        return { line, over: o, under: round(1 - o, 4) }; // over + under ≡ 1 exactement
-      });
-      finalBtts = { yes: cal.btts, no: 1 - cal.btts }; // bttsProb = forme fermée (FIX 2)
-    }
+  if (cachedCal) {
+    calScale = cachedCal.scale;
+    finalOverUnder = [1.5, 2.5, 3.5].map((line) => {
+      const o = round(cachedCal!.over[line], 4);
+      return { line, over: o, under: round(1 - o, 4) }; // over + under ≡ 1 exactement
+    });
+    finalBtts = { yes: cachedCal.btts, no: 1 - cachedCal.btts }; // bttsProb = forme fermée (FIX 2)
   }
   // v3.0 : λ calé marché (utilisé par le moteur du premier but) —
   // facteur de la calibration O/U appliqué au ratio dom/ext du modèle.
@@ -1159,18 +1152,21 @@ export function runEngine(input: EngineInput): MatchAnalysis {
       ? `Calé sur les cotes (65-90 % marché selon la divergence modèle/marché) — confiance ${conf}/5`
       : `Meilleur choix du modèle, sans cotes — confiance ${conf}/5`,
   });
+  const dispLh = lambdaCalibrated?.home ?? lambdaHome;
+  const dispLa = lambdaCalibrated?.away ?? lambdaAway;
+  const dispLt = lambdaCalibrated?.total ?? (lambdaHome + lambdaAway);
   const ou25 = finalOverUnder.find((o) => o.line === 2.5)!;
   recommendedBets.push({
     market: 'Total buts 2.5',
     pick: ou25.over >= 0.5 ? 'Plus de 2.5 buts' : 'Moins de 2.5 buts',
     prob: round(Math.max(ou25.over, ou25.under), 4),
-    note: `Buts attendus : ${(lambdaHome + lambdaAway).toFixed(2)}`,
+    note: `Buts attendus : ${dispLt.toFixed(2)}`,
   });
   recommendedBets.push({
     market: 'BTTS',
     pick: finalBtts.yes >= 0.5 ? 'Les deux équipes marquent' : 'Pas les deux équipes marquent',
     prob: round(Math.max(finalBtts.yes, finalBtts.no), 4),
-    note: `xG ${home.name.slice(0, 12)} : ${lambdaHome.toFixed(2)} · ${away.name.slice(0, 12)} : ${lambdaAway.toFixed(2)}`,
+    note: `xG ${home.name.slice(0, 12)} : ${dispLh.toFixed(2)} · ${away.name.slice(0, 12)} : ${dispLa.toFixed(2)}`,
   });
   const dc = [
     { pick: '1X (Dom ou nul)', prob: finalProbs.home + finalProbs.draw },
@@ -1275,9 +1271,6 @@ export function runEngine(input: EngineInput): MatchAnalysis {
 
   // --- Contexte ---
   const totalTeams = input.leagueTeamsCount || 20;
-  const derby = detectDerby(homeTeam.name, awayTeam.name);
-  const isDerby = input.isDerby || derby.isDerby;
-  const derbyLabel = derby.label;
 
   const fatigueNoteHome = fatigueHome
     ? `${home.name} : repos de ${home.fatigueDaysSinceLast ?? '?'} jours et ${home.matchesLast14Days} matchs sur 14 jours — fatigue possible`

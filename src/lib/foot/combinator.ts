@@ -257,7 +257,7 @@ export function buildLegPool(
         if (dc) {
           const dcLeg = (pick: string, p: number, o: number) => {
             if (!(o <= legOddsMax) || !validProb(p) || modelNotCoherent(p, o)) return;
-            legs.push({ ...base, market: "Double chance", pick, prob: p, odds: o, probMarket: null });
+            legs.push({ ...base, market: "Double chance", pick, prob: p, odds: o, probMarket: p });
           };
           dcLeg(`1X — ${base.homeShort} ou nul`, dc.prob1X, dc.odds1X);
           dcLeg("12 — pas de match nul", dc.prob12, dc.odds12);

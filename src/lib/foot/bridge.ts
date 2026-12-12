@@ -64,9 +64,9 @@ function toLightMatches(board: EspnScoreboard): LightMatch[] {
         hasOdds: ev.odds?.hasOdds ?? false,
         oddsProvider: ev.odds?.provider ?? null,
         ouLine: ev.odds?.overUnderLine ?? null,
-        mlHome: ev.odds?.moneyline.home.close ?? null,
-        mlDraw: ev.odds?.moneyline.draw.close ?? null,
-        mlAway: ev.odds?.moneyline.away.close ?? null,
+        mlHome: ev.odds?.moneyline.home.close ?? ev.odds?.moneyline.home.open ?? null,
+        mlDraw: ev.odds?.moneyline.draw.close ?? ev.odds?.moneyline.draw.open ?? null,
+        mlAway: ev.odds?.moneyline.away.close ?? ev.odds?.moneyline.away.open ?? null,
         venue: ev.venue,
       } satisfies LightMatch;
     });

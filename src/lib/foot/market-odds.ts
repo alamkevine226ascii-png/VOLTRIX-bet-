@@ -92,7 +92,7 @@ export function deMarginOverUnder(
   const iO = 1 / overOdds;
   const iU = 1 / underOdds;
   const sum = iO + iU;
-  if (sum <= 1.001 || sum > 1.3) return null;
+  if (sum <= 0.9 || sum > 1.3) return null;
   return { pOver: iO / sum, pUnder: iU / sum, margin: sum - 1 };
 }
 

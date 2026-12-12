@@ -562,7 +562,8 @@ function edge(
   const [x, y] = lowerBetter ? [b, a] : [a, b]
   const denom = x + y + epsilon
   const shareX = denom <= 0 ? 50 : 50 + (50 * (x - y)) / denom
-  const scoreA = lowerBetter ? 100 - shareX : shareX
+  // [x, y] est déjà permuté quand lowerBetter = true : shareX favorise donc déjà A si a < b.
+  const scoreA = shareX
   const scoreB = 100 - scoreA
   const advantage = Math.abs(scoreA - scoreB) < 6 ? '=' : scoreA > scoreB ? 'A' : 'B'
   return { scoreA: round2(scoreA), scoreB: round2(scoreB), advantage }
@@ -630,8 +631,12 @@ export function buildDimensions(a: FighterView, b: FighterView): DimensionScore[
   add('sol-frappes', 'Frappes au sol', a.derived?.groundStrikesPerMin ?? null, b.derived?.groundStrikesPerMin ?? null,
     (x, y) => `${fmt(x)} frappe(s) significative(s) au sol par minute contre ${fmt(y)}`, derivedBasis, false, { epsilon: 1.5, floor: 0.2 })
 
-  add('puissance', 'Pouvoir de finition', a.stats ? (a.stats.koPercentage ?? 0) + (a.stats.tkoPercentage ?? 0) : null,
-    b.stats ? (b.stats.koPercentage ?? 0) + (b.stats.tkoPercentage ?? 0) : null,
+  const koTkoRate = (st: FighterView['stats']): number | null => {
+    if (!st || (st.koPercentage == null && st.tkoPercentage == null)) return null
+    return (st.koPercentage ?? 0) + (st.tkoPercentage ?? 0)
+  }
+  add('puissance', 'Pouvoir de finition', koTkoRate(a.stats),
+    koTkoRate(b.stats),
     (x, y) => `${fmt(x, '%', 1)} des combats finis par KO/TKO contre ${fmt(y, '%', 1)}`, career, false, { epsilon: 25 })
 
   add('experience', 'Expérience', a.totalFights, b.totalFights,

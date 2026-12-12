@@ -15,7 +15,7 @@
 import type { DimensionScore, FighterView } from './analysis'
 import { formScore, parseRecord } from './types'
 
-export const MODEL_VERSION = 'voltrix-mma-v1'
+export const MODEL_VERSION = 'voltrix-mma-v1.1'
 
 /**
  * Bornes de probabilité : au-delà, le modèle mentirait sur sa précision.

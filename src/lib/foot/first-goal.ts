@@ -358,9 +358,14 @@ export function predictFirstGoal(
    * retranche UNE baseline : H = H_base + wH·(H_H−H_base) + wA·(H_A−H_base).
    * Les (H_T − H_base) sont bornés à ≥ 0 par bord : une équipe plus
    * fermée que la ligue ne doit pas ralentir le processus de l'AUTRE. */
+  /* Retrait autorisé jusqu'à -0.5*b par équipe (correspondant à un taux propre >= 0,
+     puisque H_base agrège 2 équipes moyennes), suivi d'une garantie de monotonie. */
   const superpose = (base: number[], team: number[] | null, w: number): number[] =>
-    base.map((b, i) => b + (team ? w * Math.max(0, team[i] - b) : 0));
+    base.map((b, i) => b + (team ? w * Math.max(-0.5 * b, team[i] - b) : 0));
   const HMatch = superpose(superpose(HBase, HHome, wHome), HAway, wAway);
+  for (let i = 1; i < HMatch.length; i++) {
+    HMatch[i] = Math.max(HMatch[i - 1], HMatch[i]);
+  }
 
   const HFinal = HMatch.map((h) => h * rho);
 

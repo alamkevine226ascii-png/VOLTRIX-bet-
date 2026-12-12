@@ -275,7 +275,7 @@ const cal = (function () {
 check("marketsFromGrid exporté et calcule (grille arbitraire)", cal.probs.home > 0 && cal.btts.yes > 0);
 
 /* Version moteur (bump = invalidation cache + recalcul Neon complet). */
-check("FOOT_PARAMS_VERSION = v2.6", FOOT_PARAMS_VERSION === "voltrix-foot-v2.6", FOOT_PARAMS_VERSION);
+check("FOOT_PARAMS_VERSION = v2.7", FOOT_PARAMS_VERSION === "voltrix-foot-v2.7", FOOT_PARAMS_VERSION);
 
 /* ---------- 6bis. v3.1 : blend divergence-pondéré + dé-margage élargi ---------- */
 /* Le trio 16/9.5/1.23 (somme implicite 0.981) doit être accepté —
