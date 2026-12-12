@@ -11,12 +11,15 @@
 
 import {
   fetchInjuries,
+  fetchMatchLineups,
   fetchScoreboard,
   fetchStandings,
   fetchTeamSchedule,
   fetchWeather,
   type EspnEvent,
+  type EspnInjury,
   type EspnScheduleGame,
+  type MatchLineups,
 } from "./espn";
 import { runEngine, type MatchAnalysis } from "./prediction";
 import { fetchTeamFirstGoals } from "./first-goal";
@@ -109,6 +112,8 @@ export interface AnalyzeResult extends MatchAnalysis {
     winner: "home" | "away" | "draw";
   }>;
   h2hSummary: { homeWins: number; draws: number; awayWins: number; total: number };
+  lineups?: MatchLineups | null;
+  teamInjuries?: { home: EspnInjury[]; away: EspnInjury[] };
 }
 
 export const PREV_SEASON = 2025;
@@ -301,14 +306,28 @@ export async function analyzeMatch(
       : fetchTeamFirstGoals(leagueCode, event.away.team.id, seasons, event.date).catch(() => null),
   ]);
 
-  /* 3. Classement + blessures (par ligue) */
-  const [standings, injuries] = await Promise.all([
+  /* 3. Classement + blessures (par ligue) + compositions (si détail complet) */
+  const [standings, injuries, lineups, weather] = await Promise.all([
     fetchStandings(leagueCode, season).catch(() => []),
     fetchInjuries(leagueCode).catch(() => []),
+    opts.light
+      ? Promise.resolve(null)
+      : fetchMatchLineups(
+          leagueCode,
+          matchId,
+          event.home.team.id,
+          event.home.team.displayName,
+          event.away.team.id,
+          event.away.team.displayName,
+          homeSchedule,
+          awaySchedule,
+          event.status,
+          event.date,
+        ).catch(() => null),
+    opts.light
+      ? Promise.resolve(null)
+      : fetchWeather(event.venue.city, event.venue.country).catch(() => null),
   ]);
-
-  /* 4. Météo (ville du stade) — optionnelle */
-  const weather = opts.light ? null : await fetchWeather(event.venue.city, event.venue.country).catch(() => null);
 
   const leagueDef = getLeague(leagueCode);
 
@@ -346,6 +365,19 @@ export async function analyzeMatch(
    * « B reçoit A » (audit 2026-11-09, agent A). */
   const { h2h, h2hSummary } = { h2h: analysis.h2h, h2hSummary: analysis.h2hSummary };
 
+  const mergeInjuriesForTeam = (teamId: string): EspnInjury[] => {
+    const merged: EspnInjury[] = [];
+    const seen = new Set<string>();
+    for (const inj of [...(lineups?.summaryInjuries ?? []), ...injuries]) {
+      if (inj.teamId !== teamId || !inj.playerName) continue;
+      const key = inj.playerName.trim().toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(inj);
+    }
+    return merged;
+  };
+
   const result: AnalyzeResult = {
     ...analysis,
     matchId,
@@ -362,6 +394,11 @@ export async function analyzeMatch(
     odds: event.odds,
     h2h,
     h2hSummary,
+    lineups,
+    teamInjuries: {
+      home: mergeInjuriesForTeam(event.home.team.id),
+      away: mergeInjuriesForTeam(event.away.team.id),
+    },
   };
 
   // Implémentation n°5 : enregistrement des value bets dans le registre

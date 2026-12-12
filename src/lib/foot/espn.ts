@@ -16,10 +16,17 @@ import { isValidLeagueCode } from "./leagues";
    ouvert). Réseau verrouillé ? Voir NEXT_PUBLIC_ESPN_SITE_BASE + rewrites
    next.config.ts. */
 const SITE_BASE = process.env.NEXT_PUBLIC_ESPN_SITE_BASE ?? "https://site.api.espn.com";
+const SITEWEB_BASE = process.env.NEXT_PUBLIC_ESPN_SITEWEB_BASE ?? "https://site.web.api.espn.com";
 
 const SITE = `${SITE_BASE}/apis/site/v2/sports/soccer`;
+const SITEWEB = `${SITEWEB_BASE}/apis/common/v3/sports/soccer`;
 
-export { SITE };
+export { SITE, SITEWEB };
+
+const TTL_SUMMARY_PRE = 2 * 60 * 1000; // 2 min avant match (les compos tombent ~1h avant)
+const TTL_SUMMARY_LIVE = 60 * 1000; // 1 min en direct
+const TTL_SUMMARY_POST = 6 * 60 * 60 * 1000; // 6 h (même TTL que first-goal.ts)
+const TTL_PLAYER_DETAIL = 60 * 60 * 1000; // 1 h
 
 const TTL_SCOREBOARD_PRE = 10 * 60 * 1000; // 10 min — journée passée ou future
 const TTL_SCOREBOARD_DAY = 60 * 1000; // 1 min — journée en cours (scores live frais)
@@ -110,9 +117,90 @@ export interface EspnStandingsTeam {
 
 export interface EspnInjury {
   teamId: string;
+  athleteId?: string | null;
   playerName: string;
   position: string | null;
   status: string | null;
+  detail?: string | null;
+  date?: string | null;
+}
+
+export interface LineupPlayer {
+  id: string | null;
+  name: string;
+  shortName: string;
+  jersey: string | null;
+  position: string | null;
+  formationPlace: number | null;
+  starter: boolean;
+  subbedIn: boolean;
+  subbedOut: boolean;
+  stats?: {
+    goals?: number;
+    assists?: number;
+    yellowCards?: number;
+    redCards?: number;
+    saves?: number;
+  } | null;
+}
+
+export interface TeamLineup {
+  teamId: string;
+  teamName: string;
+  formation: string | null;
+  starters: LineupPlayer[];
+  subs: LineupPlayer[];
+  source: "current" | "previous" | "unavailable";
+  referenceMatchLabel?: string | null;
+  referenceMatchDate?: string | null;
+}
+
+export interface MatchLineups {
+  home: TeamLineup;
+  away: TeamLineup;
+  summaryInjuries: EspnInjury[];
+}
+
+export interface PlayerRecentMatchStat {
+  eventId: string;
+  date: string;
+  opponent: string;
+  opponentLogo: string | null;
+  atVs: string;
+  score: string;
+  result: string;
+  leagueName: string;
+  appearance: string;
+  goals: number | null;
+  assists: number | null;
+  shots: number | null;
+  shotsOnTarget: number | null;
+  yellowCards: number | null;
+  redCards: number | null;
+  saves: number | null;
+  goalsConceded: number | null;
+  cleanSheet: number | null;
+}
+
+export interface PlayerInjuryItem {
+  status: string;
+  detail: string | null;
+  date: string | null;
+  source: "profil" | "equipe" | "actu";
+}
+
+export interface PlayerDetail {
+  id: string;
+  name: string;
+  position: string | null;
+  jersey: string | null;
+  age: number | null;
+  citizenship: string | null;
+  headshot: string | null;
+  teamName: string | null;
+  seasonStats: Array<{ label: string; value: string }>;
+  recentMatches: PlayerRecentMatchStat[];
+  injuries: PlayerInjuryItem[];
 }
 
 // ---------- Cotes ----------
@@ -189,8 +277,8 @@ interface RawOdds {
     away?: { open?: { odds?: string }; close?: { odds?: string } };
   };
   total?: {
-    over?: { line?: string; open?: { odds?: string }; close?: { line?: string; odds?: string } };
-    under?: { line?: string; open?: { odds?: string }; close?: { line?: string; odds?: string } };
+    over?: { line?: string; open?: { line?: string; odds?: string }; close?: { line?: string; odds?: string } };
+    under?: { line?: string; open?: { line?: string; odds?: string }; close?: { line?: string; odds?: string } };
   };
 }
 
@@ -448,14 +536,42 @@ export async function fetchStandings(leagueCode: string, season: number): Promis
 
 // ---------- Blessures ----------
 
+interface RawInjuryEntry {
+  athlete?: { id?: string; displayName?: string; position?: { abbreviation?: string } };
+  status?: string;
+  type?: { description?: string; abbreviation?: string };
+  details?: { type?: string; detail?: string; returnDate?: string };
+  shortComment?: string;
+  longComment?: string;
+  date?: string;
+}
+
 interface RawInjuries {
   injuries?: Array<{
     team?: { id?: string };
-    injuries?: Array<{
-      athlete?: { displayName?: string; position?: { abbreviation?: string } };
-      status?: string;
-    }>;
+    injuries?: RawInjuryEntry[];
   }>;
+}
+
+function mapRawInjuries(groups: RawInjuries["injuries"]): EspnInjury[] {
+  const out: EspnInjury[] = [];
+  for (const group of groups ?? []) {
+    const teamId = group.team?.id ?? "";
+    for (const inj of group.injuries ?? []) {
+      const name = inj.athlete?.displayName ?? "";
+      if (!name) continue;
+      out.push({
+        teamId,
+        athleteId: inj.athlete?.id ?? null,
+        playerName: name,
+        position: inj.athlete?.position?.abbreviation ?? null,
+        status: inj.status ?? inj.type?.description ?? null,
+        detail: inj.details?.type ?? inj.details?.detail ?? inj.shortComment ?? inj.longComment ?? null,
+        date: inj.date ?? inj.details?.returnDate ?? null,
+      });
+    }
+  }
+  return out;
 }
 
 export async function fetchInjuries(leagueCode: string): Promise<EspnInjury[]> {
@@ -464,19 +580,442 @@ export async function fetchInjuries(leagueCode: string): Promise<EspnInjury[]> {
     cacheKey: `foot:inj:${leagueCode}`,
     ttlMs: TTL_INJURIES,
   }).catch(() => null);
-  const out: EspnInjury[] = [];
-  for (const group of raw?.injuries ?? []) {
-    const teamId = group.team?.id ?? "";
-    for (const inj of group.injuries ?? []) {
-      out.push({
-        teamId,
-        playerName: inj.athlete?.displayName ?? "",
-        position: inj.athlete?.position?.abbreviation ?? null,
-        status: inj.status ?? null,
-      });
+  return mapRawInjuries(raw?.injuries);
+}
+
+// ---------- Compositions (summary ESPN + repli match précédent) ----------
+
+interface RawSummaryRosterItem {
+  starter?: boolean;
+  active?: boolean;
+  jersey?: string;
+  formationPlace?: string | number;
+  subbedIn?: boolean;
+  subbedOut?: boolean;
+  position?: { abbreviation?: string; displayName?: string };
+  athlete?: { id?: string; displayName?: string; shortName?: string };
+  stats?: Array<{ name?: string; value?: number }>;
+}
+
+interface RawSummaryRosterTeam {
+  team?: { id?: string; displayName?: string };
+  homeAway?: string;
+  formation?: string;
+  roster?: RawSummaryRosterItem[];
+}
+
+interface RawMatchSummary {
+  rosters?: RawSummaryRosterTeam[];
+  injuries?: RawInjuries["injuries"];
+}
+
+function mapRosterPlayer(p: RawSummaryRosterItem): LineupPlayer | null {
+  const name = p.athlete?.displayName ?? p.athlete?.shortName ?? "";
+  if (!name) return null;
+  const fpRaw = typeof p.formationPlace === "number" ? p.formationPlace : parseInt(String(p.formationPlace ?? ""), 10);
+  const formationPlace = Number.isFinite(fpRaw) && fpRaw > 0 ? fpRaw : null;
+  const statMap = new Map<string, number>();
+  for (const s of p.stats ?? []) {
+    if (s.name && typeof s.value === "number" && Number.isFinite(s.value)) {
+      statMap.set(s.name, s.value);
     }
   }
-  return out;
+  const hasMatchStats = statMap.size > 0;
+  return {
+    id: p.athlete?.id ?? null,
+    name,
+    shortName: p.athlete?.shortName ?? name,
+    jersey: p.jersey ? String(p.jersey) : null,
+    position: p.position?.abbreviation ?? null,
+    formationPlace,
+    starter: Boolean(p.starter),
+    subbedIn: Boolean(p.subbedIn),
+    subbedOut: Boolean(p.subbedOut),
+    stats: hasMatchStats
+      ? {
+          goals: statMap.get("totalGoals") ?? 0,
+          assists: statMap.get("goalAssists") ?? 0,
+          yellowCards: statMap.get("yellowCards") ?? 0,
+          redCards: statMap.get("redCards") ?? 0,
+          saves: statMap.get("saves") ?? 0,
+        }
+      : null,
+  };
+}
+
+function extractTeamLineup(
+  summary: RawMatchSummary | null,
+  teamId: string,
+  teamName: string,
+  side: "home" | "away",
+  source: "current" | "previous",
+  refMatch?: { label: string; date: string },
+): TeamLineup | null {
+  if (!summary?.rosters?.length) return null;
+  const group =
+    summary.rosters.find((r) => r.team?.id === teamId) ??
+    (source === "current" ? summary.rosters.find((r) => r.homeAway === side) : undefined);
+  if (!group?.roster?.length) return null;
+
+  const players = group.roster.map(mapRosterPlayer).filter((p): p is LineupPlayer => p !== null);
+  const starters = players.filter((p) => p.starter);
+  const subs = players.filter((p) => !p.starter);
+  if (starters.length === 0) return null;
+
+  return {
+    teamId,
+    teamName: group.team?.displayName ?? teamName,
+    formation: group.formation ?? null,
+    starters,
+    subs,
+    source,
+    referenceMatchLabel: refMatch?.label ?? null,
+    referenceMatchDate: refMatch?.date ?? null,
+  };
+}
+
+async function resolveTeamLineup(
+  leagueCode: string,
+  currentSummary: RawMatchSummary | null,
+  matchId: string,
+  matchDateISO: string,
+  teamId: string,
+  teamName: string,
+  side: "home" | "away",
+  schedule: EspnScheduleGame[],
+): Promise<TeamLineup> {
+  const current = extractTeamLineup(currentSummary, teamId, teamName, side, "current");
+  if (current) return current;
+
+  const cutoffMs = Number.isFinite(new Date(matchDateISO).getTime())
+    ? new Date(matchDateISO).getTime()
+    : Date.now();
+  const prevCandidates = schedule
+    .filter((g) => g.completed && g.eventId !== matchId && new Date(g.date).getTime() <= cutoffMs)
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+    .slice(0, 3);
+
+  for (const prev of prevCandidates) {
+    const prevSummary = await espnFetch<RawMatchSummary>(
+      `${SITE}/${prev.leagueCode || leagueCode}/summary?event=${prev.eventId}`,
+      {
+        cacheKey: `foot:summary:${prev.leagueCode || leagueCode}:${prev.eventId}`,
+        ttlMs: TTL_SUMMARY_POST,
+      },
+    ).catch(() => null);
+    const scorePart =
+      prev.teamScore !== null && prev.opponentScore !== null
+        ? ` (${prev.teamScore}-${prev.opponentScore})`
+        : "";
+    const label = `${prev.homeAway === "home" ? "vs" : "@"} ${prev.opponentName}${scorePart}`;
+    const fallback = extractTeamLineup(prevSummary, teamId, teamName, prev.homeAway, "previous", {
+      label,
+      date: prev.date,
+    });
+    if (fallback) return fallback;
+  }
+
+  return {
+    teamId,
+    teamName,
+    formation: null,
+    starters: [],
+    subs: [],
+    source: "unavailable",
+  };
+}
+
+export async function fetchMatchLineups(
+  leagueCode: string,
+  matchId: string,
+  homeTeamId: string,
+  homeTeamName: string,
+  awayTeamId: string,
+  awayTeamName: string,
+  homeSchedule: EspnScheduleGame[],
+  awaySchedule: EspnScheduleGame[],
+  matchStatus: "pre" | "in" | "post",
+  matchDateISO: string,
+): Promise<MatchLineups | null> {
+  if (!isValidLeagueCode(leagueCode)) return null;
+  const ttl =
+    matchStatus === "post"
+      ? TTL_SUMMARY_POST
+      : matchStatus === "in"
+        ? TTL_SUMMARY_LIVE
+        : TTL_SUMMARY_PRE;
+
+  const currentSummary = await espnFetch<RawMatchSummary>(
+    `${SITE}/${leagueCode}/summary?event=${matchId}`,
+    {
+      cacheKey: `foot:summary:${leagueCode}:${matchId}`,
+      ttlMs: ttl,
+    },
+  ).catch(() => null);
+
+  const [home, away] = await Promise.all([
+    resolveTeamLineup(
+      leagueCode,
+      currentSummary,
+      matchId,
+      matchDateISO,
+      homeTeamId,
+      homeTeamName,
+      "home",
+      homeSchedule,
+    ),
+    resolveTeamLineup(
+      leagueCode,
+      currentSummary,
+      matchId,
+      matchDateISO,
+      awayTeamId,
+      awayTeamName,
+      "away",
+      awaySchedule,
+    ),
+  ]);
+
+  return {
+    home,
+    away,
+    summaryInjuries: mapRawInjuries(currentSummary?.injuries),
+  };
+}
+
+// ---------- Détail joueur (profil, stats récentes, blessures) ----------
+
+interface RawAthleteProfile {
+  athlete?: {
+    id?: string;
+    displayName?: string;
+    fullName?: string;
+    jersey?: string;
+    age?: number;
+    citizenship?: string;
+    position?: { displayName?: string; abbreviation?: string };
+    headshot?: { href?: string };
+    team?: { displayName?: string };
+    injuries?: RawInjuryEntry[];
+    statsSummary?: {
+      statistics?: Array<{
+        name?: string;
+        displayName?: string;
+        shortDisplayName?: string;
+        displayValue?: string;
+        value?: number;
+      }>;
+    };
+  };
+}
+
+interface RawAthleteOverview {
+  statistics?: {
+    labels?: string[];
+    names?: string[];
+    splits?: Array<{
+      displayName?: string;
+      leagueSlug?: string;
+      stats?: string[];
+    }>;
+  };
+  gameLog?: {
+    statistics?: Array<{
+      labels?: string[];
+      names?: string[];
+      events?: Array<{ eventId?: string; stats?: string[] }>;
+    }>;
+    events?: Record<
+      string,
+      {
+        atVs?: string;
+        gameDate?: string;
+        score?: string;
+        gameResult?: string;
+        leagueName?: string;
+        leagueShortName?: string;
+        leagueAbbreviation?: string;
+        opponent?: { displayName?: string; abbreviation?: string; logo?: string };
+      }
+    >;
+  };
+  injuries?: RawInjuryEntry[];
+  news?: Array<{
+    headline?: string;
+    description?: string;
+    published?: string;
+  }>;
+}
+
+const STAT_LABEL_FR: Record<string, string> = {
+  "starts-subIns": "Titul. (Rempl.)",
+  starts: "Titularisations",
+  totalGoals: "Buts",
+  goalAssists: "Passes décisives",
+  totalTackles: "Tacles",
+  totalShots: "Tirs",
+  shotsOnTarget: "Tirs cadrés",
+  yellowCards: "Cartons jaunes",
+  redCards: "Cartons rouges",
+  saves: "Arrêts",
+  cleanSheet: "Clean sheets",
+  goalsConceded: "Buts encaissés",
+  foulsCommitted: "Fautes commises",
+  foulsSuffered: "Fautes subies",
+  offsides: "Hors-jeu",
+};
+
+const INJURY_NEWS_REGEX =
+  /injur|hurt|sprain|strain|hamstring|knee|ankle|thigh|groin|calf|shoulder|back|concussion|illness|suspend|sidelined|fitness|recovery|blessur|forfait|entorse|ischio|genou|cheville|cuisse|mollet/i;
+
+function numStat(map: Map<string, string>, key: string): number | null {
+  const v = map.get(key);
+  if (v == null || v === "" || v === "-") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function frAppearance(raw: string | undefined): string {
+  if (!raw) return "—";
+  const lower = raw.toLowerCase();
+  if (lower === "started" || lower === "start") return "Titulaire";
+  if (lower.includes("sub")) return "Remplaçant";
+  if (lower === "dnp" || lower.includes("unused")) return "Sur le banc";
+  return raw;
+}
+
+export async function fetchPlayerDetail(
+  leagueCode: string,
+  athleteId: string,
+  extraInjuries: EspnInjury[] = [],
+): Promise<PlayerDetail | null> {
+  if (!/^\d+$/.test(athleteId)) return null;
+  const lg = isValidLeagueCode(leagueCode) ? leagueCode : "all";
+
+  const [profileRaw, overviewRawPrimary] = await Promise.all([
+    espnFetch<RawAthleteProfile>(`${SITEWEB}/${lg}/athletes/${athleteId}`, {
+      cacheKey: `foot:pl:${lg}:${athleteId}`,
+      ttlMs: TTL_PLAYER_DETAIL,
+    }).catch(() => null),
+    espnFetch<RawAthleteOverview>(`${SITEWEB}/${lg}/athletes/${athleteId}/overview`, {
+      cacheKey: `foot:plov:${lg}:${athleteId}`,
+      ttlMs: TTL_PLAYER_DETAIL,
+    }).catch(() => null),
+  ]);
+
+  const overviewRaw =
+    overviewRawPrimary ??
+    (lg !== "all"
+      ? await espnFetch<RawAthleteOverview>(`${SITEWEB}/all/athletes/${athleteId}/overview`, {
+          cacheKey: `foot:plov:all:${athleteId}`,
+          ttlMs: TTL_PLAYER_DETAIL,
+        }).catch(() => null)
+      : null);
+
+  const a = profileRaw?.athlete;
+  if (!a && !overviewRaw) return null;
+
+  const seasonStats: Array<{ label: string; value: string }> = [];
+  const seenLabels = new Set<string>();
+  for (const s of a?.statsSummary?.statistics ?? []) {
+    const label = STAT_LABEL_FR[s.name ?? ""] ?? s.displayName ?? s.shortDisplayName ?? s.name ?? "";
+    const val = s.displayValue ?? (s.value != null ? String(s.value) : "");
+    if (!label || !val || seenLabels.has(label)) continue;
+    seenLabels.add(label);
+    seasonStats.push({ label, value: val });
+  }
+
+  const split =
+    overviewRaw?.statistics?.splits?.find((sp) => sp.leagueSlug === leagueCode) ??
+    overviewRaw?.statistics?.splits?.[0];
+  const statNames = overviewRaw?.statistics?.names ?? [];
+  if (split?.stats && statNames.length) {
+    statNames.forEach((name, idx) => {
+      const label = STAT_LABEL_FR[name] ?? overviewRaw?.statistics?.labels?.[idx] ?? name;
+      const val = split.stats?.[idx];
+      if (!label || val == null || val === "" || seenLabels.has(label)) return;
+      seenLabels.add(label);
+      seasonStats.push({ label, value: String(val) });
+    });
+  }
+
+  const glGroup = overviewRaw?.gameLog?.statistics?.[0];
+  const glNames = glGroup?.names ?? [];
+  const glEventsMap = overviewRaw?.gameLog?.events ?? {};
+  const recentMatches: PlayerRecentMatchStat[] = [];
+
+  for (const evStat of glGroup?.events ?? []) {
+    const eventId = evStat.eventId ?? "";
+    const meta = glEventsMap[eventId];
+    if (!eventId || !meta) continue;
+    const vals = new Map<string, string>();
+    glNames.forEach((name, idx) => {
+      if (evStat.stats?.[idx] != null) vals.set(name, String(evStat.stats[idx]));
+    });
+    recentMatches.push({
+      eventId,
+      date: meta.gameDate ?? "",
+      opponent: meta.opponent?.displayName ?? meta.opponent?.abbreviation ?? "Adversaire",
+      opponentLogo: meta.opponent?.logo ?? null,
+      atVs: meta.atVs ?? "vs",
+      score: meta.score ?? "—",
+      result: meta.gameResult ?? "",
+      leagueName: meta.leagueShortName || meta.leagueAbbreviation || meta.leagueName || "",
+      appearance: frAppearance(vals.get("appearances")),
+      goals: numStat(vals, "totalGoals"),
+      assists: numStat(vals, "goalAssists"),
+      shots: numStat(vals, "totalShots"),
+      shotsOnTarget: numStat(vals, "shotsOnTarget"),
+      yellowCards: numStat(vals, "yellowCards"),
+      redCards: numStat(vals, "redCards"),
+      saves: numStat(vals, "saves"),
+      goalsConceded: numStat(vals, "goalsConceded"),
+      cleanSheet: numStat(vals, "cleanSheet"),
+    });
+  }
+  recentMatches.sort((x, y) => new Date(y.date).getTime() - new Date(x.date).getTime());
+
+  const injuries: PlayerInjuryItem[] = [];
+  const seenInj = new Set<string>();
+  const pushInj = (status: string | null | undefined, detail: string | null | undefined, date: string | null | undefined, source: PlayerInjuryItem["source"]) => {
+    const st = (status ?? "").trim();
+    const dt = (detail ?? "").trim() || null;
+    if (!st && !dt) return;
+    const key = `${st.toLowerCase()}|${(dt ?? "").toLowerCase()}`;
+    if (seenInj.has(key)) return;
+    seenInj.add(key);
+    injuries.push({ status: st || "Signalement", detail: dt, date: date ?? null, source });
+  };
+
+  for (const inj of extraInjuries) {
+    pushInj(inj.status, inj.detail, inj.date, "equipe");
+  }
+  for (const inj of a?.injuries ?? []) {
+    pushInj(inj.status ?? inj.type?.description, inj.details?.type ?? inj.shortComment ?? inj.longComment, inj.date ?? inj.details?.returnDate, "profil");
+  }
+  for (const inj of overviewRaw?.injuries ?? []) {
+    pushInj(inj.status ?? inj.type?.description, inj.details?.type ?? inj.shortComment ?? inj.longComment, inj.date ?? inj.details?.returnDate, "profil");
+  }
+  for (const n of overviewRaw?.news ?? []) {
+    const text = `${n.headline ?? ""} ${n.description ?? ""}`;
+    if (INJURY_NEWS_REGEX.test(text) && n.headline) {
+      pushInj("Actualité médicale", n.headline, n.published ?? null, "actu");
+    }
+  }
+
+  return {
+    id: athleteId,
+    name: a?.displayName ?? a?.fullName ?? "Joueur",
+    position: a?.position?.displayName ?? a?.position?.abbreviation ?? null,
+    jersey: a?.jersey ? String(a.jersey) : null,
+    age: typeof a?.age === "number" ? a.age : null,
+    citizenship: a?.citizenship ?? null,
+    headshot: a?.headshot?.href ?? null,
+    teamName: a?.team?.displayName ?? null,
+    seasonStats: seasonStats.slice(0, 8),
+    recentMatches: recentMatches.slice(0, 8),
+    injuries,
+  };
 }
 
 // ---------- Météo (Open-Meteo — gratuit, sans clé, CORS ouvert) ----------

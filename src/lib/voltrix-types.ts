@@ -82,6 +82,9 @@ export interface RecommendedBet {
   pick: string;
   prob: number;
   note: string;
+  odds?: number | null;
+  ev?: number | null;
+  oddsSource?: "bookmaker" | "equitable" | null;
 }
 
 export interface PredictionsResponse {

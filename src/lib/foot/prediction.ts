@@ -173,7 +173,15 @@ export interface MatchPrediction {
   // (bets-ledger.ts, implémentation n°5) : 1X2:H/D/A ou OU:O/U:ligne
   valueBets: Array<{ market: string; pick: string; code: string; modelProb: number; odds: number; edge: number; kelly: number }>;
   oddsMovement: string | null;
-  recommendedBets: Array<{ market: string; pick: string; prob: number; note: string }>;
+  recommendedBets: Array<{
+    market: string;
+    pick: string;
+    prob: number;
+    note: string;
+    odds?: number | null;
+    ev?: number | null;
+    oddsSource?: "bookmaker" | "equitable" | null;
+  }>;
   // Diagnostics Poisson bivarié + Monte Carlo (implémentation n°1,
   // nov. 2026). OPTIONNEL : les analyses issues du cache antérieur à
   // la mise à jour ne l'ont pas — l'UI doit tester sa présence.
@@ -723,6 +731,65 @@ export interface EngineInput {
   venueAltitudeM?: number | null;
 }
 
+export interface AdvantageousBetCandidate {
+  market: string;
+  family: string;
+  pick: string;
+  prob: number;
+  odds: number;
+  oddsSource: "bookmaker" | "equitable";
+  note: string;
+}
+
+/**
+ * Classe les paris candidats d’un match par rapport gains/risque pour
+ * élire le « Prono du moteur » (recommendedBets[0]).
+ *
+ * Un favori écrasant à cote dérisoire (ex. 74 % @ 1.07) a un mauvais
+ * rendement au regard du risque de perte ; un pari équilibré (ex. BTTS
+ * Oui 60 % @ 1.50) offre un bien meilleur rapport gains/risque tout en
+ * restant fiable (proba >= 45 %, cote >= 1.25).
+ */
+export function pickAdvantageousBets(
+  candidates: AdvantageousBetCandidate[],
+): MatchPrediction["recommendedBets"] {
+  const scored = candidates
+    .filter((c) => Number.isFinite(c.prob) && c.prob > 0.01 && Number.isFinite(c.odds) && c.odds > 1.01)
+    .map((c) => {
+      const ev = round(c.prob * c.odds, 4);
+      const rewardFactor = Math.min(1, Math.max(0, c.odds - 1) / 0.5);
+      const tier =
+        c.prob >= 0.45 && c.odds >= 1.25
+          ? 0
+          : c.prob >= 0.38 && c.odds >= 1.15
+            ? 1
+            : 2;
+      const score =
+        ev * (0.6 + 0.4 * rewardFactor) +
+        0.16 * c.prob +
+        (c.oddsSource === "bookmaker" ? 0.04 : 0);
+      return { ...c, ev, tier, score };
+    })
+    .sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : b.score - a.score));
+
+  const seenFamily = new Set<string>();
+  const out: MatchPrediction["recommendedBets"] = [];
+  for (const item of scored) {
+    if (seenFamily.has(item.family)) continue;
+    seenFamily.add(item.family);
+    out.push({
+      market: item.market,
+      pick: item.pick,
+      prob: round(item.prob, 4),
+      note: item.note,
+      odds: round(item.odds, 2),
+      ev: item.ev,
+      oddsSource: item.oddsSource,
+    });
+  }
+  return out;
+}
+
 export function runEngine(input: EngineInput): MatchAnalysis {
   const { homeTeam, awayTeam, injuries, odds, nowMs } = input;
   // Instrument d'ablation (plan V2→V3 étape 11), défaut 'full' = v2.1 inchangé :
@@ -1140,46 +1207,6 @@ export function runEngine(input: EngineInput): MatchAnalysis {
   );
   const oddsMovement = oddsMovementNote(odds);
 
-  // --- Pronos recommandés (le meilleur de chaque marché) ---
-  // v3.0 : tout est calculé sur le 1X2 CALÉ marché (finalProbs).
-  const recommendedBets: MatchPrediction['recommendedBets'] = [];
-  const pick1x2 = ranked[0].k;
-  recommendedBets.push({
-    market: '1X2',
-    pick: pick1x2 === 'home' ? 'Victoire ' + home.name : pick1x2 === 'away' ? 'Victoire ' + away.name : 'Match nul',
-    prob: round(ranked[0].v, 4),
-    note: market1x2
-      ? `Calé sur les cotes (65-90 % marché selon la divergence modèle/marché) — confiance ${conf}/5`
-      : `Meilleur choix du modèle, sans cotes — confiance ${conf}/5`,
-  });
-  const dispLh = lambdaCalibrated?.home ?? lambdaHome;
-  const dispLa = lambdaCalibrated?.away ?? lambdaAway;
-  const dispLt = lambdaCalibrated?.total ?? (lambdaHome + lambdaAway);
-  const ou25 = finalOverUnder.find((o) => o.line === 2.5)!;
-  recommendedBets.push({
-    market: 'Total buts 2.5',
-    pick: ou25.over >= 0.5 ? 'Plus de 2.5 buts' : 'Moins de 2.5 buts',
-    prob: round(Math.max(ou25.over, ou25.under), 4),
-    note: `Buts attendus : ${dispLt.toFixed(2)}`,
-  });
-  recommendedBets.push({
-    market: 'BTTS',
-    pick: finalBtts.yes >= 0.5 ? 'Les deux équipes marquent' : 'Pas les deux équipes marquent',
-    prob: round(Math.max(finalBtts.yes, finalBtts.no), 4),
-    note: `xG ${home.name.slice(0, 12)} : ${dispLh.toFixed(2)} · ${away.name.slice(0, 12)} : ${dispLa.toFixed(2)}`,
-  });
-  const dc = [
-    { pick: '1X (Dom ou nul)', prob: finalProbs.home + finalProbs.draw },
-    { pick: '12 (Pas de nul)', prob: finalProbs.home + finalProbs.away },
-    { pick: 'X2 (Nul ou ext)', prob: finalProbs.draw + finalProbs.away },
-  ].sort((a, b) => b.prob - a.prob)[0];
-  recommendedBets.push({
-    market: 'Double chance',
-    pick: dc.pick,
-    prob: round(dc.prob, 4),
-    note: 'Option la plus sûre du match',
-  });
-
   // --- v3.0 : Double chance EXPOSÉE (section dédiée de la fiche) ---
   // Probas = sommes du 1X2 calé (affichage cohérent) ; cotes = dérivées du
   // 1X2 réel du bookmaker (dcFromMarket : dé-marge puis marge bornée
@@ -1202,6 +1229,144 @@ export function runEngine(input: EngineInput): MatchAnalysis {
     oddsX2: dcFromBook ? dcFromBook.oddsX2 : oddsWithMargin(finalProbs.draw + finalProbs.away),
     source: dcFromBook ? ("bookmaker" as const) : ("equitable" as const),
   };
+
+  // --- Pronos recommandés (classés par rapport gains/risque) ---
+  // v2.8 : recommendedBets[0] = pari le plus avantageux pour l'utilisateur
+  // (équilibre probabilité / cote >= 1.25 au lieu de toujours afficher le 1X2).
+  const dispLh = lambdaCalibrated?.home ?? lambdaHome;
+  const dispLa = lambdaCalibrated?.away ?? lambdaAway;
+  const dispLt = lambdaCalibrated?.total ?? (lambdaHome + lambdaAway);
+
+  const mlHomeOdds = ml ? (ml.home.close ?? ml.home.open) : null;
+  const mlDrawOdds = ml ? (ml.draw.close ?? ml.draw.open) : null;
+  const mlAwayOdds = ml ? (ml.away.close ?? ml.away.open) : null;
+
+  const betCandidates: AdvantageousBetCandidate[] = [
+    {
+      market: "1X2",
+      family: "1X2",
+      pick: "Victoire " + home.name,
+      prob: finalProbs.home,
+      odds: mlHomeOdds && mlHomeOdds > 1.01 ? mlHomeOdds : fair(finalProbs.home),
+      oddsSource: mlHomeOdds && mlHomeOdds > 1.01 ? "bookmaker" : "equitable",
+      note: market1x2
+        ? `Calé marché — confiance ${conf}/5`
+        : `Modèle sans cotes — confiance ${conf}/5`,
+    },
+    {
+      market: "1X2",
+      family: "1X2",
+      pick: "Match nul",
+      prob: finalProbs.draw,
+      odds: mlDrawOdds && mlDrawOdds > 1.01 ? mlDrawOdds : fair(finalProbs.draw),
+      oddsSource: mlDrawOdds && mlDrawOdds > 1.01 ? "bookmaker" : "equitable",
+      note: market1x2
+        ? `Calé marché — confiance ${conf}/5`
+        : `Modèle sans cotes — confiance ${conf}/5`,
+    },
+    {
+      market: "1X2",
+      family: "1X2",
+      pick: "Victoire " + away.name,
+      prob: finalProbs.away,
+      odds: mlAwayOdds && mlAwayOdds > 1.01 ? mlAwayOdds : fair(finalProbs.away),
+      oddsSource: mlAwayOdds && mlAwayOdds > 1.01 ? "bookmaker" : "equitable",
+      note: market1x2
+        ? `Calé marché — confiance ${conf}/5`
+        : `Modèle sans cotes — confiance ${conf}/5`,
+    },
+    {
+      market: "Double chance",
+      family: "DC",
+      pick: "1X (Dom ou nul)",
+      prob: doubleChance.p1x,
+      odds: doubleChance.odds1x,
+      oddsSource: doubleChance.source,
+      note: "Sécurité domicile ou nul",
+    },
+    {
+      market: "Double chance",
+      family: "DC",
+      pick: "12 (Pas de nul)",
+      prob: doubleChance.p12,
+      odds: doubleChance.odds12,
+      oddsSource: doubleChance.source,
+      note: "L’une des deux équipes gagne",
+    },
+    {
+      market: "Double chance",
+      family: "DC",
+      pick: "X2 (Nul ou ext)",
+      prob: doubleChance.px2,
+      odds: doubleChance.oddsX2,
+      oddsSource: doubleChance.source,
+      note: "Sécurité nul ou extérieur",
+    },
+    {
+      market: "BTTS",
+      family: "BTTS",
+      pick: "Les deux équipes marquent",
+      prob: finalBtts.yes,
+      odds: fair(finalBtts.yes),
+      oddsSource: "equitable",
+      note: `xG ${home.name.slice(0, 12)} : ${dispLh.toFixed(2)} · ${away.name.slice(0, 12)} : ${dispLa.toFixed(2)}`,
+    },
+    {
+      market: "BTTS",
+      family: "BTTS",
+      pick: "Pas les deux équipes marquent",
+      prob: finalBtts.no,
+      odds: fair(finalBtts.no),
+      oddsSource: "equitable",
+      note: `xG ${home.name.slice(0, 12)} : ${dispLh.toFixed(2)} · ${away.name.slice(0, 12)} : ${dispLa.toFixed(2)}`,
+    },
+    {
+      market: "Remboursé si nul",
+      family: "DNB",
+      pick: `${home.name} (DNB)`,
+      prob: dnbHome,
+      odds: handicap.dnb.oddsHome,
+      oddsSource: "equitable",
+      note: "Mise remboursée en cas de match nul",
+    },
+    {
+      market: "Remboursé si nul",
+      family: "DNB",
+      pick: `${away.name} (DNB)`,
+      prob: dnbAway,
+      odds: handicap.dnb.oddsAway,
+      oddsSource: "equitable",
+      note: "Mise remboursée en cas de match nul",
+    },
+  ];
+
+  for (const ou of finalOverUnder) {
+    const isAnchor = anchorLine0 !== null && Math.abs(ou.line - anchorLine0) < 0.01;
+    const hasRealOver = isAnchor && marketOverOdds0 !== null && marketOverOdds0 > 1.01;
+    const hasRealUnder = isAnchor && marketUnderOdds0 !== null && marketUnderOdds0 > 1.01;
+    betCandidates.push(
+      {
+        market: `Total buts ${ou.line}`,
+        family: "OU",
+        pick: `Plus de ${ou.line} buts`,
+        prob: ou.over,
+        odds: hasRealOver ? marketOverOdds0! : fair(ou.over),
+        oddsSource: hasRealOver ? "bookmaker" : "equitable",
+        note: `Buts attendus : ${dispLt.toFixed(2)}`,
+      },
+      {
+        market: `Total buts ${ou.line}`,
+        family: "OU",
+        pick: `Moins de ${ou.line} buts`,
+        prob: ou.under,
+        odds: hasRealUnder ? marketUnderOdds0! : fair(ou.under),
+        oddsSource: hasRealUnder ? "bookmaker" : "equitable",
+        note: `Buts attendus : ${dispLt.toFixed(2)}`,
+      },
+    );
+  }
+
+  const recommendedBets = pickAdvantageousBets(betCandidates);
 
   // Minute du 1er but — MOTEUR DÉDIÉ (mission « moteur à part »,
   // 2026-11-09) : fetchTeamFirstGoals (first-goal.ts) lit les minutes

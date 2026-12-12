@@ -25,6 +25,14 @@ import { getFootballDetail, type FootballDetail } from "@/lib/fixtures-client";
 import { stadiumImageFor } from "@/lib/stadiums";
 import { loadBankroll } from "@/lib/bankroll";
 import type { LightMatch } from "@/lib/voltrix-types";
+import {
+  fetchMatchLineups,
+  type EspnInjury,
+  type LineupPlayer,
+  type MatchLineups,
+} from "@/lib/foot/espn";
+import { FootballPitch } from "./FootballPitch";
+import { PlayerDetailModal, translateInjuryStatus, type SelectedPlayerInput } from "./PlayerDetailModal";
 import { TeamBadge } from "./TeamBadge";
 import {
   EdgeChip,
@@ -36,14 +44,34 @@ import {
   confidenceStars,
 } from "./ui-bits";
 
-type TabId = "synthese" | "marches" | "h2h" | "contexte";
+type TabId = "synthese" | "performance" | "marches" | "h2h" | "contexte";
 
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: "synthese", label: "Synthèse" },
+  { id: "performance", label: "Performance" },
   { id: "marches", label: "Marchés" },
   { id: "h2h", label: "H2H" },
   { id: "contexte", label: "Contexte" },
 ];
+
+function summarizeRecentForm(team: FootballDetail["home"]) {
+  let wins = 0;
+  let draws = 0;
+  let losses = 0;
+  let gf = 0;
+  let ga = 0;
+  for (const f of team.form) {
+    if (f.result === "W") wins++;
+    else if (f.result === "D") draws++;
+    else losses++;
+    const parts = f.score.split("-").map((n) => parseInt(n.trim(), 10));
+    if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      gf += f.home ? parts[0] : parts[1];
+      ga += f.home ? parts[1] : parts[0];
+    }
+  }
+  return { count: team.form.length, wins, draws, losses, gf, ga };
+}
 
 /* Seuil de défilement (px) au-delà duquel le héros est considéré
    comme parti et la barre compacte apparaît. */
@@ -86,7 +114,8 @@ export function MatchScreen({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>("synthese");
-
+  const [selectedPlayer, setSelectedPlayer] = useState<SelectedPlayerInput | null>(null);
+  const [liveLineups, setLiveLineups] = useState<MatchLineups | null | undefined>(undefined);
   /* héros parti → barre compacte visible */
   const [compact, setCompact] = useState(false);
   const handleScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
@@ -108,8 +137,62 @@ export function MatchScreen({
   }, [matchId, leagueCode, date]);
 
   useEffect(() => {
+    setLiveLineups(undefined);
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!detail) return;
+    const existing = detail.lineups;
+    const matchMs = new Date(detail.matchDate).getTime();
+    const nearOrStarted =
+      detail.status !== "pre" ||
+      (Number.isFinite(matchMs) && Date.now() > matchMs - 2 * 60 * 60 * 1000);
+    const missingCurrent =
+      !existing ||
+      (nearOrStarted && (existing.home.source !== "current" || existing.away.source !== "current"));
+    if (!missingCurrent) return;
+
+    let active = true;
+    fetchMatchLineups(
+      detail.leagueCode,
+      detail.matchId,
+      detail.home.id,
+      detail.home.name,
+      detail.away.id,
+      detail.away.name,
+      [],
+      [],
+      detail.status,
+      detail.matchDate,
+    )
+      .then((fresh) => {
+        if (!active || !fresh) return;
+        if (!existing) {
+          setLiveLineups(fresh);
+          return;
+        }
+        setLiveLineups({
+          home: fresh.home.source === "current" ? fresh.home : existing.home,
+          away: fresh.away.source === "current" ? fresh.away : existing.away,
+          summaryInjuries:
+            fresh.summaryInjuries.length > 0 ? fresh.summaryInjuries : existing.summaryInjuries,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [detail]);
+
+  const selectedPlayerInjuries = useMemo(() => {
+    if (!selectedPlayer || !detail) return [] as EspnInjury[];
+    return [...(detail.teamInjuries?.home ?? []), ...(detail.teamInjuries?.away ?? [])].filter(
+      (inj) =>
+        (selectedPlayer.id && inj.athleteId === selectedPlayer.id) ||
+        inj.playerName.trim().toLowerCase() === selectedPlayer.name.trim().toLowerCase(),
+    );
+  }, [selectedPlayer, detail]);
 
   const pred = detail?.prediction;
   const bestPick = useMemo(() => pred?.recommendedBets[0] ?? null, [pred]);
@@ -367,22 +450,32 @@ export function MatchScreen({
           <ErrorPanel message={error ?? "Analyse indisponible"} onRetry={() => void load()} />
         ) : (
           <main className="px-5 pb-14">
-            {/* ---------- PRONO DU MOTEUR : une carte, une hiérarchie ---------- */}
+            {/* ---------- PRONO DU MOTEUR : meilleur rapport gains/risque ---------- */}
             <section className="rounded-[26px] bg-neon px-5 pb-4 pt-4 text-black">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-[10.5px] font-black uppercase tracking-[0.2em] text-black/50">Prono du moteur</p>
+                <p className="text-[10.5px] font-black uppercase tracking-[0.2em] text-black/50">
+                  Prono du moteur · Gains / risque
+                </p>
                 <span className="flex items-center gap-1.5 text-[10.5px] font-black uppercase tracking-wider text-black/70">
                   <span title={`Confiance ${pred.confidence}/5`}>{confidenceStars(pred.confidence)}</span>
                   {pred.confidenceLabel}
                 </span>
               </div>
-
               <p className="mt-1 font-display text-[25px] leading-tight tracking-wide text-black">
                 {bestPick ? bestPick.pick.toUpperCase() : "—"}
               </p>
-              <p className="mt-0.5 text-[10.5px] font-bold text-black/60">
-                {bestPick ? `${bestPick.market} · probabilité ${pct(bestPick.prob)}` : ""}
+              <p className="mt-0.5 text-[10.5px] font-bold text-black/70">
+                {bestPick
+                  ? `${bestPick.market} · probabilité ${pct(bestPick.prob)}${
+                      bestPick.odds != null
+                        ? ` · cote ${bestPick.odds.toFixed(2)}${bestPick.oddsSource === "equitable" ? " (équit.)" : ""}`
+                        : ""
+                    }`
+                  : ""}
               </p>
+              {bestPick?.note ? (
+                <p className="mt-0.5 text-[10px] font-semibold text-black/55">{bestPick.note}</p>
+              ) : null}
 
               {/* barre 1X2 segmentée : largeur = probabilité */}
               <div
@@ -643,6 +736,195 @@ export function MatchScreen({
                       </div>
                     </div>
                   </details>
+                </div>
+              ) : null}
+
+              {/* ---------------- PERFORMANCE (forme récente + compo terrain + absents) ---------------- */}
+              {tab === "performance" ? (
+                <div>
+                  <SectionTitle>Performances récentes</SectionTitle>
+                  {(() => {
+                    const homeRec = summarizeRecentForm(detail.home);
+                    const awayRec = summarizeRecentForm(detail.away);
+                    const cards = [
+                      { team: detail.home, rec: homeRec, isHome: true },
+                      { team: detail.away, rec: awayRec, isHome: false },
+                    ];
+                    return (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        {cards.map(({ team, rec, isHome }) => (
+                          <div key={team.id} className="rounded-2xl bg-ink-3 p-3.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <TeamBadge name={team.name} logo={team.logo} size={30} />
+                                <div className="min-w-0">
+                                  <p className="truncate text-[11.5px] font-black uppercase tracking-wide text-white">
+                                    {team.name}
+                                  </p>
+                                  <p className="text-[9.5px] font-bold text-white/40">
+                                    {rec.count > 0 ? `${rec.count} derniers matchs` : "Historique indisponible"}
+                                  </p>
+                                </div>
+                              </div>
+                              <span
+                                className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                                  isHome ? "bg-neon" : "bg-[#ff6b6b]"
+                                }`}
+                              />
+                            </div>
+
+                            {/* Bilan V / N / D */}
+                            <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-center">
+                              <div className="rounded-xl bg-neon/15 px-2 py-1.5">
+                                <p className="text-[9px] font-black uppercase text-neon/80">Victoires</p>
+                                <p className="font-display text-[18px] leading-tight text-neon">{rec.wins}</p>
+                              </div>
+                              <div className="rounded-xl bg-white/10 px-2 py-1.5">
+                                <p className="text-[9px] font-black uppercase text-white/55">Nuls</p>
+                                <p className="font-display text-[18px] leading-tight text-white">{rec.draws}</p>
+                              </div>
+                              <div className="rounded-xl bg-[#ff5d5d]/15 px-2 py-1.5">
+                                <p className="text-[9px] font-black uppercase text-[#ff8e8e]">Défaites</p>
+                                <p className="font-display text-[18px] leading-tight text-[#ff6b6b]">{rec.losses}</p>
+                              </div>
+                            </div>
+
+                            {/* Buts marqués / encaissés (récent + moyenne saison) */}
+                            <div className="mt-2 grid grid-cols-2 gap-1.5 text-center">
+                              <div className="rounded-xl bg-black/35 px-2.5 py-1.5">
+                                <p className="text-[9px] font-bold uppercase text-white/40">Buts marqués</p>
+                                <p className="text-[13px] font-black text-white">
+                                  {rec.gf}{" "}
+                                  <span className="text-[10px] font-semibold text-white/45">
+                                    ({team.goalsForPerMatch.toFixed(2)}/m)
+                                  </span>
+                                </p>
+                              </div>
+                              <div className="rounded-xl bg-black/35 px-2.5 py-1.5">
+                                <p className="text-[9px] font-bold uppercase text-white/40">Buts encaissés</p>
+                                <p className="text-[13px] font-black text-white">
+                                  {rec.ga}{" "}
+                                  <span className="text-[10px] font-semibold text-white/45">
+                                    ({team.goalsAgainstPerMatch.toFixed(2)}/m)
+                                  </span>
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Détail des derniers matchs */}
+                            {team.form.length > 0 ? (
+                              <div className="mt-2.5 space-y-1 border-t border-white/5 pt-2">
+                                {team.form.map((g, i) => (
+                                  <div key={i} className="flex items-center justify-between gap-2 text-[10px]">
+                                    <span className="min-w-0 truncate text-white/65">
+                                      <span className="text-white/35">{g.home ? "Dom" : "Ext"} · </span>
+                                      {g.opponent}
+                                    </span>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      <span className="font-bold text-white/85">{g.score}</span>
+                                      <span
+                                        className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black ${
+                                          g.result === "W"
+                                            ? "bg-neon text-black"
+                                            : g.result === "D"
+                                              ? "bg-white/20 text-white"
+                                              : "bg-[#ff5d5d] text-white"
+                                        }`}
+                                      >
+                                        {g.result === "W" ? "V" : g.result === "D" ? "N" : "D"}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+
+                  <SectionTitle>Compositions sur le terrain</SectionTitle>
+                  <FootballPitch
+                    lineups={liveLineups !== undefined ? liveLineups : detail.lineups}
+                    homeName={detail.home.name}
+                    awayName={detail.away.name}
+                    onSelectPlayer={(player: LineupPlayer, teamName: string) =>
+                      setSelectedPlayer({
+                        id: player.id,
+                        name: player.name,
+                        teamName,
+                        jersey: player.jersey,
+                        position: player.position,
+                      })
+                    }
+                  />
+
+                  <SectionTitle>Absents &amp; joueurs incertains</SectionTitle>
+                  {(() => {
+                    const homeInj = detail.teamInjuries?.home ?? [];
+                    const awayInj = detail.teamInjuries?.away ?? [];
+                    const renderTeamInj = (teamName: string, list: EspnInjury[], fallbackNote: string | null) => (
+                      <div className="rounded-2xl bg-ink-3 p-3.5">
+                        <p className="mb-2 text-[10.5px] font-black uppercase tracking-wider text-white/75">
+                          {teamName}
+                        </p>
+                        {list.length === 0 ? (
+                          <p className="text-[10.5px] font-semibold text-white/45">
+                            {fallbackNote ?? "Aucun absent signalé par ESPN."}
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {list.map((inj, i) => {
+                              const clickable = Boolean(inj.athleteId);
+                              return (
+                                <button
+                                  key={`${inj.playerName}-${i}`}
+                                  type="button"
+                                  disabled={!clickable}
+                                  onClick={() => {
+                                    if (!clickable) return;
+                                    setSelectedPlayer({
+                                      id: inj.athleteId ?? null,
+                                      name: inj.playerName,
+                                      teamName,
+                                      position: inj.position,
+                                    });
+                                  }}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-xl bg-black/35 px-3 py-2 text-left ${
+                                    clickable ? "transition-colors hover:bg-black/55" : "cursor-default"
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate text-[11px] font-bold text-white">
+                                      {inj.playerName}
+                                      {inj.position ? (
+                                        <span className="ml-1.5 text-[9.5px] font-semibold text-white/40">
+                                          ({inj.position})
+                                        </span>
+                                      ) : null}
+                                    </p>
+                                    {inj.detail ? (
+                                      <p className="truncate text-[9.5px] font-semibold text-white/45">{inj.detail}</p>
+                                    ) : null}
+                                  </div>
+                                  <span className="shrink-0 rounded-full bg-[#ffb84d]/20 px-2 py-0.5 text-[9.5px] font-black uppercase text-[#ffb84d]">
+                                    {translateInjuryStatus(inj.status)}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                    return (
+                      <div className="space-y-2">
+                        {renderTeamInj(detail.home.name, homeInj, detail.context.injuriesNoteHome)}
+                        {renderTeamInj(detail.away.name, awayInj, detail.context.injuriesNoteAway)}
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : null}
 
@@ -985,6 +1267,15 @@ export function MatchScreen({
           </main>
         )}
       </div>
+
+      {selectedPlayer && detail ? (
+        <PlayerDetailModal
+          selected={selectedPlayer}
+          leagueCode={detail.leagueCode}
+          extraInjuries={selectedPlayerInjuries}
+          onClose={() => setSelectedPlayer(null)}
+        />
+      ) : null}
 
       {loading ? (
         <div className="absolute bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/70 px-3.5 py-2 ring-1 ring-white/10">

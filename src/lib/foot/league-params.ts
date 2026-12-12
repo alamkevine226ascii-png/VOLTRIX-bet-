@@ -40,7 +40,7 @@
  *  plus dépasser celle des équipes), recalcul Neon sur apparition des
  *  cotes (oddsStamp), client écartant les lignes d'une version
  *  moteur antérieure au bundle. */
-export const FOOT_PARAMS_VERSION = 'voltrix-foot-v2.7';
+export const FOOT_PARAMS_VERSION = 'voltrix-foot-v2.8';
 
 /** Source et date de calibration. */
 export const FOOT_PARAMS_SOURCE =
