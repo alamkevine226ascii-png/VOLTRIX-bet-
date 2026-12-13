@@ -849,6 +849,8 @@ export function MatchScreen({
                     lineups={liveLineups !== undefined ? liveLineups : detail.lineups}
                     homeName={detail.home.name}
                     awayName={detail.away.name}
+                    homeLogo={detail.home.logo}
+                    awayLogo={detail.away.logo}
                     onSelectPlayer={(player: LineupPlayer, teamName: string) =>
                       setSelectedPlayer({
                         id: player.id,

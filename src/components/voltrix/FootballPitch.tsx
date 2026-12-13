@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
-import { AlertTriangle, ChevronRight } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, ChevronRight, User } from "lucide-react";
 import type { LineupPlayer, MatchLineups, TeamLineup } from "@/lib/foot/espn";
+import { fetchPlayerPhotos } from "@/lib/foot/player-photos";
+import { TeamBadge } from "./TeamBadge";
 
 export interface PositionedPlayer {
   player: LineupPlayer;
@@ -10,52 +12,6 @@ export interface PositionedPlayer {
   xPct: number; // 0..100 (left to right on pitch)
   yPct: number; // 0..100 (top to bottom on pitch)
 }
-
-/* ---------- Mapping positions tactiques précises (live/post ESPN) ---------- */
-
-// depth: 0 = gardien, 1 = avant-centre ; wing: 0 = aile gauche (perspective équipe), 1 = aile droite
-const TACTICAL_COORDS: Record<string, { depth: number; wing: number }> = {
-  G: { depth: 0, wing: 0.5 },
-  GK: { depth: 0, wing: 0.5 },
-  LB: { depth: 0.23, wing: 0.12 },
-  LWB: { depth: 0.34, wing: 0.1 },
-  "CD-L": { depth: 0.21, wing: 0.36 },
-  LCB: { depth: 0.21, wing: 0.36 },
-  CD: { depth: 0.2, wing: 0.5 },
-  CB: { depth: 0.2, wing: 0.5 },
-  "CD-R": { depth: 0.21, wing: 0.64 },
-  RCB: { depth: 0.21, wing: 0.64 },
-  RB: { depth: 0.23, wing: 0.88 },
-  RWB: { depth: 0.34, wing: 0.9 },
-  SW: { depth: 0.15, wing: 0.5 },
-  "DM-L": { depth: 0.4, wing: 0.35 },
-  LDM: { depth: 0.4, wing: 0.35 },
-  DM: { depth: 0.4, wing: 0.5 },
-  CDM: { depth: 0.4, wing: 0.5 },
-  "DM-R": { depth: 0.4, wing: 0.65 },
-  RDM: { depth: 0.4, wing: 0.65 },
-  LM: { depth: 0.55, wing: 0.12 },
-  "CM-L": { depth: 0.54, wing: 0.33 },
-  LCM: { depth: 0.54, wing: 0.33 },
-  CM: { depth: 0.54, wing: 0.5 },
-  "CM-R": { depth: 0.54, wing: 0.67 },
-  RCM: { depth: 0.54, wing: 0.67 },
-  RM: { depth: 0.55, wing: 0.88 },
-  "AM-L": { depth: 0.72, wing: 0.2 },
-  LAM: { depth: 0.72, wing: 0.2 },
-  AM: { depth: 0.72, wing: 0.5 },
-  CAM: { depth: 0.72, wing: 0.5 },
-  "AM-R": { depth: 0.72, wing: 0.8 },
-  RAM: { depth: 0.72, wing: 0.8 },
-  LW: { depth: 0.79, wing: 0.14 },
-  LF: { depth: 0.8, wing: 0.22 },
-  "CF-L": { depth: 0.88, wing: 0.36 },
-  "CF-R": { depth: 0.88, wing: 0.64 },
-  CF: { depth: 0.9, wing: 0.5 },
-  ST: { depth: 0.9, wing: 0.5 },
-  RF: { depth: 0.8, wing: 0.78 },
-  RW: { depth: 0.79, wing: 0.86 },
-};
 
 // Ordre gauche->droite (perspective équipe) selon les numéros Opta/ESPN classiques
 const OPTA_WING_BIAS: Record<number, number> = {
@@ -72,21 +28,25 @@ const OPTA_WING_BIAS: Record<number, number> = {
   2: 0.9,
 };
 
-// Biais vertical dans une même ligne (ex. séparer 4-2-3-1 en pivots 4/6/8 et offensifs 7/10/11)
+// Biais vertical dans la ligne médiane (sépare pivots 4/6/8 des milieux avancés 7/10/11)
 const OPTA_DEPTH_BIAS: Record<number, number> = {
-  2: 0.2,
-  3: 0.2,
-  5: 0.1,
-  4: 0.18,
-  6: 0.22,
-  8: 0.32,
-  7: 0.68,
-  11: 0.68,
-  10: 0.74,
-  9: 0.9,
+  2: 0.05,
+  3: 0.05,
+  5: 0.02,
+  4: 0.0,
+  6: 0.05,
+  8: 0.1,
+  7: 0.25,
+  11: 0.25,
+  10: 0.3,
+  9: 0.4,
 };
 
-function parseFormationRows(formation: string | null, outfieldCount: number, players: LineupPlayer[]): number[] {
+function parseFormationRows(
+  formation: string | null,
+  outfieldCount: number,
+  players: LineupPlayer[],
+): number[] {
   if (formation) {
     const parsed = formation
       .split(/[-–]/)
@@ -97,10 +57,16 @@ function parseFormationRows(formation: string | null, outfieldCount: number, pla
       return parsed;
     }
   }
-  const d = players.filter((p) => (p.position ?? "").startsWith("D")).length;
-  const m = players.filter((p) => (p.position ?? "").startsWith("M")).length;
-  const f = players.filter((p) => (p.position ?? "").startsWith("F")).length;
-  if (d + m + f === outfieldCount && d > 0 && m > 0 && f > 0) {
+  const d = players.filter((p) => {
+    const u = (p.position ?? "").toUpperCase();
+    return u === "D" || u.includes("B") || u.startsWith("CD") || u === "SW";
+  }).length;
+  const f = players.filter((p) => {
+    const u = (p.position ?? "").toUpperCase();
+    return u === "F" || u.startsWith("CF") || u === "ST" || u === "LW" || u === "RW" || u === "LF" || u === "RF";
+  }).length;
+  const m = outfieldCount - d - f;
+  if (d > 0 && m > 0 && f > 0) {
     if (m >= 5) return [d, 2, m - 2, f];
     return [d, m, f];
   }
@@ -108,88 +74,74 @@ function parseFormationRows(formation: string | null, outfieldCount: number, pla
   return [outfieldCount];
 }
 
-function tierOfPosition(pos: string | null): number {
-  const u = (pos ?? "").toUpperCase();
+function depthTierOf(p: LineupPlayer): number {
+  const u = (p.position ?? "").toUpperCase();
   if (u === "G" || u === "GK") return -1;
-  if (u === "D" || u.includes("B") || u.startsWith("CD") || u === "SW") return 0;
-  if (u.startsWith("DM")) return 0.8;
-  if (u === "M" || u.includes("M")) return 1.2;
-  if (u.startsWith("AM")) return 1.7;
-  if (u === "F" || u.startsWith("CF") || u === "ST" || u === "LW" || u === "RW" || u === "LF" || u === "RF") return 2.2;
-  return 1.2;
-}
-
-function toPitchXY(depth: number, wing: number, side: "home" | "away"): { xPct: number; yPct: number } {
-  const safeWing = Math.max(0.09, Math.min(0.91, wing));
-  const safeDepth = Math.max(0, Math.min(0.94, depth));
-  if (side === "home") {
-    return {
-      xPct: safeWing * 100,
-      yPct: 92 - safeDepth * 39,
-    };
+  if (u === "D" || u === "LB" || u === "RB" || u.startsWith("CD") || u === "CB" || u === "SW") {
+    return 0;
   }
-  return {
-    xPct: (1 - safeWing) * 100,
-    yPct: 8 + safeDepth * 39,
-  };
+  if (u === "LWB" || u === "RWB") return 0.4;
+  if (u.startsWith("DM") || u === "CDM") return 1.0;
+  if (u === "M" || u.startsWith("CM") || u === "LM" || u === "RM") {
+    return 1.5 + (OPTA_DEPTH_BIAS[p.formationPlace ?? 0] ?? 0.15);
+  }
+  if (u.startsWith("AM") || u === "CAM") return 2.2;
+  if (u === "F" || u.startsWith("CF") || u === "ST" || u === "LW" || u === "RW" || u === "LF" || u === "RF") {
+    return 3.0;
+  }
+  return 1.65;
 }
 
+function wingRankOf(p: LineupPlayer): number {
+  const u = (p.position ?? "").toUpperCase();
+  const fpBias = OPTA_WING_BIAS[p.formationPlace ?? 0] ?? 0.5;
+  if (u === "LB" || u === "LWB" || u === "LW" || u === "LF" || u === "LM") return 0.1 + fpBias * 0.05;
+  if (u.endsWith("-L") || u.startsWith("L")) return 0.3 + fpBias * 0.05;
+  if (u.endsWith("-R") || u.startsWith("R")) {
+    if (u === "RB" || u === "RWB" || u === "RW" || u === "RF" || u === "RM") return 0.85 + fpBias * 0.05;
+    return 0.65 + fpBias * 0.05;
+  }
+  if (u === "CD" || u === "CB" || u === "DM" || u === "CM" || u === "AM" || u === "CF" || u === "ST" || u === "F") {
+    return 0.45 + fpBias * 0.1;
+  }
+  return fpBias;
+}
+
+/**
+ * Place les 11 titulaires par lignes tactiques de formation (ex. 4-2-3-1 → [4, 2, 3, 1]),
+ * garantissant zéro chevauchement entre lignes ni entre joueurs d'une même ligne.
+ * - Domicile : moitié basse (GK en bas à 93.5%, attaque à 55.5%), gauche→droite normal.
+ * - Extérieur : moitié haute (GK en haut à 6.5%, attaque à 44.5%), miroir horizontal.
+ */
 export function placeTeamPlayers(lineup: TeamLineup, side: "home" | "away"): PositionedPlayer[] {
   const starters = lineup.starters;
   if (starters.length === 0) return [];
 
-  // 1. Cas où ESPN fournit des codes tactiques précis (LB, CD-L, AM, CF...)
-  const specificMatches = starters.filter((p) => {
-    const code = (p.position ?? "").toUpperCase();
-    return code in TACTICAL_COORDS && !["G", "GK", "D", "M", "F"].includes(code);
-  }).length;
-
-  if (specificMatches >= 3) {
-    // Regrouper si deux joueurs partagent la même case (ex. deux "CD")
-    const buckets = new Map<string, LineupPlayer[]>();
-    for (const p of starters) {
-      const code = (p.position ?? "CM").toUpperCase();
-      const key = code in TACTICAL_COORDS ? code : tierOfPosition(code) === -1 ? "G" : tierOfPosition(code) < 0.5 ? "CD" : tierOfPosition(code) > 1.8 ? "CF" : "CM";
-      const arr = buckets.get(key) ?? [];
-      arr.push(p);
-      buckets.set(key, arr);
-    }
-    const out: PositionedPlayer[] = [];
-    for (const [key, group] of buckets.entries()) {
-      const base = TACTICAL_COORDS[key] ?? { depth: 0.5, wing: 0.5 };
-      const sorted = [...group].sort((a, b) => (OPTA_WING_BIAS[a.formationPlace ?? 5] ?? 0.5) - (OPTA_WING_BIAS[b.formationPlace ?? 5] ?? 0.5));
-      sorted.forEach((p, idx) => {
-        const offset = sorted.length === 1 ? 0 : (idx - (sorted.length - 1) / 2) * 0.16;
-        const { xPct, yPct } = toPitchXY(base.depth, base.wing + offset, side);
-        out.push({ player: p, side, xPct, yPct });
-      });
-    }
-    return out;
-  }
-
-  // 2. Cas pré-match ESPN (G/D/M/F + formation + formationPlace Opta)
   const gkIdx = starters.findIndex(
-    (p) => (p.position ?? "").toUpperCase() === "G" || (p.position ?? "").toUpperCase() === "GK" || p.formationPlace === 1,
+    (p) =>
+      (p.position ?? "").toUpperCase() === "G" ||
+      (p.position ?? "").toUpperCase() === "GK" ||
+      p.formationPlace === 1,
   );
   const gk = gkIdx >= 0 ? starters[gkIdx] : starters[0];
   const outfield = starters.filter((p) => p !== gk);
 
   const sortedOutfield = [...outfield].sort((a, b) => {
-    const ta = tierOfPosition(a.position);
-    const tb = tierOfPosition(b.position);
-    if (Math.abs(ta - tb) > 0.15) return ta - tb;
-    const da = OPTA_DEPTH_BIAS[a.formationPlace ?? 0] ?? 0.45;
-    const db = OPTA_DEPTH_BIAS[b.formationPlace ?? 0] ?? 0.45;
-    if (da !== db) return da - db;
+    const ta = depthTierOf(a);
+    const tb = depthTierOf(b);
+    if (Math.abs(ta - tb) > 0.02) return ta - tb;
     return (a.formationPlace ?? 99) - (b.formationPlace ?? 99);
   });
 
   const rows = parseFormationRows(lineup.formation, sortedOutfield.length, sortedOutfield);
+  const gkY = side === "home" ? 93.5 : 6.5;
+
   const placed: PositionedPlayer[] = [
     {
       player: gk,
       side,
-      ...toPitchXY(0, 0.5, side),
+      xPct: 50,
+      yPct: gkY,
     },
   ];
 
@@ -198,22 +150,30 @@ export function placeTeamPlayers(lineup: TeamLineup, side: "home" | "away"): Pos
   rows.forEach((count, rowIdx) => {
     const rowPlayers = sortedOutfield.slice(cursor, cursor + count);
     cursor += count;
-    const depth = rowCount === 1 ? 0.55 : 0.22 + (rowIdx / (rowCount - 1)) * 0.66;
+    const t = rowCount <= 1 ? 0.5 : rowIdx / (rowCount - 1); // 0 = défense, 1 = attaque
+    const yPct = side === "home" ? 83.5 - t * (83.5 - 55.5) : 16.5 + t * (44.5 - 16.5);
+
     const ordered = [...rowPlayers].sort((a, b) => {
-      const wa = OPTA_WING_BIAS[a.formationPlace ?? 0] ?? 0.5;
-      const wb = OPTA_WING_BIAS[b.formationPlace ?? 0] ?? 0.5;
-      if (wa !== wb) return wa - wb;
+      const wa = wingRankOf(a);
+      const wb = wingRankOf(b);
+      if (Math.abs(wa - wb) > 0.01) return wa - wb;
       return (a.formationPlace ?? 99) - (b.formationPlace ?? 99);
     });
 
     ordered.forEach((p, idx) => {
-      const wing =
-        ordered.length === 1
-          ? 0.5
-          : ordered.length === 2
-            ? 0.34 + idx * 0.32
-            : 0.12 + (idx / (ordered.length - 1)) * 0.76;
-      const { xPct, yPct } = toPitchXY(depth, wing, side);
+      let xHome: number;
+      if (ordered.length === 1) {
+        xHome = 50;
+      } else if (ordered.length === 2) {
+        xHome = idx === 0 ? 33 : 67;
+      } else if (ordered.length === 3) {
+        xHome = idx === 0 ? 18 : idx === 1 ? 50 : 82;
+      } else if (ordered.length === 4) {
+        xHome = 12.5 + idx * 25; // 12.5, 37.5, 62.5, 87.5
+      } else {
+        xHome = 11 + (idx / (ordered.length - 1)) * 78;
+      }
+      const xPct = side === "home" ? xHome : 100 - xHome;
       placed.push({ player: p, side, xPct, yPct });
     });
   });
@@ -222,26 +182,98 @@ export function placeTeamPlayers(lineup: TeamLineup, side: "home" | "away"): Pos
 }
 
 function shortSurname(player: LineupPlayer): string {
-  const base = player.shortName || player.name;
-  const parts = base.trim().split(/\s+/);
-  if (parts.length <= 1) return base.slice(0, 11);
-  // "B. Leno" -> "Leno" ; "S. van den Berg" -> "van den Berg" (tronqué si trop long)
-  const rest = parts[0].endsWith(".") && parts.length > 1 ? parts.slice(1).join(" ") : parts[parts.length - 1];
-  return rest.length > 11 ? rest.slice(0, 10) + "." : rest;
+  const base = (player.shortName || player.name).trim();
+  const parts = base.split(/\s+/);
+  if (parts.length <= 1) return base;
+  // "B. Leno" -> "Leno", "C. Ronaldo" -> "Ronaldo", "A. Al-Amri" -> "Al-Amri"
+  if (/^[A-ZÀ-Ÿ]\.$/.test(parts[0]) && parts.length > 1) {
+    return parts.slice(1).join(" ");
+  }
+  return parts.length >= 2 && parts[0].length <= 3 ? base : parts[parts.length - 1];
+}
+
+function PlayerAvatar({
+  player,
+  photoUrl,
+  isHome,
+  size = "pitch",
+}: {
+  player: LineupPlayer;
+  photoUrl: string | null | undefined;
+  isHome: boolean;
+  size?: "pitch" | "bench";
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const src = player.headshot || photoUrl || null;
+  const showImg = Boolean(src && failedSrc !== src);
+  const dim = size === "pitch" ? "h-10 w-10 rounded-[14px]" : "h-8 w-8 rounded-xl";
+
+  return (
+    <div
+      className={`relative flex shrink-0 items-center justify-center overflow-hidden shadow-[0_4px_12px_rgba(0,0,0,0.55)] ring-2 transition-transform duration-150 group-hover:scale-105 group-active:scale-95 ${dim} ${
+        isHome ? "bg-[#1a2b20] ring-neon" : "bg-[#1c1f26] ring-[#ff6b6b]"
+      }`}
+    >
+      {showImg ? (
+        <img
+          src={src!}
+          alt={player.name}
+          loading="lazy"
+          onError={() => setFailedSrc(src)}
+          className="h-full w-full object-cover object-top"
+        />
+      ) : (
+        <User
+          size={size === "pitch" ? 20 : 16}
+          className={isHome ? "text-neon/75" : "text-white/55"}
+          strokeWidth={2}
+        />
+      )}
+    </div>
+  );
 }
 
 export function FootballPitch({
   lineups,
   homeName,
   awayName,
+  homeLogo,
+  awayLogo,
   onSelectPlayer,
 }: {
   lineups: MatchLineups | null | undefined;
   homeName: string;
   awayName: string;
+  homeLogo?: string | null;
+  awayLogo?: string | null;
   onSelectPlayer: (player: LineupPlayer, teamName: string, side: "home" | "away") => void;
 }) {
   const [benchTab, setBenchTab] = useState<"home" | "away">("home");
+  const [photos, setPhotos] = useState<Record<string, string | null>>({});
+
+  const allPlayerNames = useMemo(() => {
+    if (!lineups) return [] as string[];
+    const list = [
+      ...lineups.home.starters,
+      ...lineups.away.starters,
+      ...lineups.home.subs,
+      ...lineups.away.subs,
+    ];
+    return [...new Set(list.map((p) => p.name).filter(Boolean))];
+  }, [lineups]);
+
+  useEffect(() => {
+    if (allPlayerNames.length === 0) return;
+    let active = true;
+    fetchPlayerPhotos(allPlayerNames)
+      .then((map) => {
+        if (active) setPhotos(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [allPlayerNames]);
 
   if (!lineups || (lineups.home.source === "unavailable" && lineups.away.source === "unavailable")) {
     return (
@@ -287,120 +319,139 @@ export function FootballPitch({
         </div>
       ) : null}
 
-      {/* En-tête formations */}
-      <div className="flex items-center justify-between gap-2 rounded-2xl bg-ink-3 px-3.5 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-neon" />
-          <span className="truncate text-[10.5px] font-black uppercase tracking-wide text-white">
-            {homeName}
-          </span>
+      {/* Terrain complet (extérieur en haut, domicile en bas) */}
+      <div className="overflow-hidden rounded-[22px] border border-white/10 bg-[#123320] shadow-[0_14px_32px_rgba(0,0,0,0.45)]">
+        {/* Bandeau équipe extérieure (haut) */}
+        <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#0d2417] px-3.5 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <TeamBadge name={awayName} logo={awayLogo} size={22} />
+            <span className="truncate text-[11px] font-black uppercase tracking-wide text-white">
+              {awayName}
+            </span>
+          </div>
+          {lineups.away.formation ? (
+            <span className="shrink-0 rounded-full bg-[#ff6b6b]/20 px-2.5 py-0.5 text-[10px] font-black text-[#ff8e8e]">
+              {lineups.away.formation}
+            </span>
+          ) : null}
+        </div>
+
+        {/* Pelouse haute (780px pour zéro collision sur 4-2-3-1 / 4-3-3) */}
+        <div className="relative h-[780px] w-full">
+          <svg
+            viewBox="0 0 360 780"
+            preserveAspectRatio="none"
+            className="absolute inset-0 h-full w-full"
+            aria-hidden="true"
+          >
+            {Array.from({ length: 12 }).map((_, i) => (
+              <rect
+                key={i}
+                x={0}
+                y={i * 65}
+                width={360}
+                height={65}
+                fill={i % 2 === 0 ? "#123421" : "#153b25"}
+              />
+            ))}
+            <g stroke="rgba(255,255,255,0.22)" strokeWidth="1.4" fill="none">
+              <rect x="12" y="10" width="336" height="760" rx="3" />
+              <line x1="12" y1="390" x2="348" y2="390" />
+              <circle cx="180" cy="390" r="44" />
+              <circle cx="180" cy="390" r="2.5" fill="rgba(255,255,255,0.4)" />
+              {/* Surface haut (extérieur) */}
+              <rect x="86" y="10" width="188" height="86" />
+              <rect x="132" y="10" width="96" height="32" />
+              <path d="M 142 96 A 42 42 0 0 0 218 96" />
+              {/* Surface bas (domicile) */}
+              <rect x="86" y="684" width="188" height="86" />
+              <rect x="132" y="738" width="96" height="32" />
+              <path d="M 142 684 A 42 42 0 0 1 218 684" />
+            </g>
+          </svg>
+
+          {/* Joueurs positionnés */}
+          {allPlaced.map(({ player, side, xPct, yPct }, idx) => {
+            const isHome = side === "home";
+            const teamLabel = isHome ? homeName : awayName;
+            const goals = player.stats?.goals ?? 0;
+            const assists = player.stats?.assists ?? 0;
+            const yc = player.stats?.yellowCards ?? 0;
+            const rc = player.stats?.redCards ?? 0;
+
+            return (
+              <button
+                key={`${side}-${player.id ?? player.name}-${idx}`}
+                type="button"
+                onClick={() => onSelectPlayer(player, teamLabel, side)}
+                style={{ left: `${xPct}%`, top: `${yPct}%` }}
+                className="group absolute z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center focus:outline-none"
+                title={`${player.name} (${player.position ?? "—"}) — Voir stats et blessures`}
+              >
+                <div className="relative">
+                  <PlayerAvatar
+                    player={player}
+                    photoUrl={photos[player.name]}
+                    isHome={isHome}
+                    size="pitch"
+                  />
+                  {/* Sorti sur remplacement */}
+                  {player.subbedOut ? (
+                    <span
+                      className="absolute -left-2 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#e03131] text-[9px] font-black text-white shadow ring-1 ring-black/60"
+                      title="Remplacé"
+                    >
+                      ↓
+                    </span>
+                  ) : null}
+                  {/* Cartons */}
+                  {rc > 0 ? (
+                    <span className="absolute -right-1.5 -top-1 h-3.5 w-2.5 rounded-[2px] bg-[#ff4d4d] shadow ring-1 ring-black/80" />
+                  ) : yc > 0 ? (
+                    <span className="absolute -right-1.5 -top-1 h-3.5 w-2.5 rounded-[2px] bg-[#ffd43b] shadow ring-1 ring-black/80" />
+                  ) : null}
+                  {/* Buts */}
+                  {goals > 0 ? (
+                    <span className="absolute -bottom-1 -right-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white px-1 text-[8.5px] font-black text-black shadow ring-1 ring-black/50">
+                      ⚽{goals > 1 ? goals : ""}
+                    </span>
+                  ) : null}
+                  {/* Passes décisives */}
+                  {assists > 0 ? (
+                    <span className="absolute -bottom-1 -left-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-neon px-1 text-[8.5px] font-black text-black shadow ring-1 ring-black/50">
+                      P{assists > 1 ? assists : ""}
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* Numéro + Nom en une ligne compacte */}
+                <span className="mt-1 inline-flex max-w-[82px] items-center gap-1 rounded-md bg-black/75 px-1.5 py-[2px] text-[9.5px] leading-tight shadow">
+                  {player.jersey ? (
+                    <span className={`shrink-0 font-black ${isHome ? "text-neon" : "text-[#ff8e8e]"}`}>
+                      {player.jersey}
+                    </span>
+                  ) : null}
+                  <span className="truncate font-bold text-white">{shortSurname(player)}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Bandeau équipe domicile (bas) */}
+        <div className="flex items-center justify-between gap-2 border-t border-white/10 bg-[#0d2417] px-3.5 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <TeamBadge name={homeName} logo={homeLogo} size={22} />
+            <span className="truncate text-[11px] font-black uppercase tracking-wide text-white">
+              {homeName}
+            </span>
+          </div>
           {lineups.home.formation ? (
-            <span className="shrink-0 rounded bg-neon/15 px-1.5 py-0.5 text-[10px] font-black text-neon">
+            <span className="shrink-0 rounded-full bg-neon/20 px-2.5 py-0.5 text-[10px] font-black text-neon">
               {lineups.home.formation}
             </span>
           ) : null}
         </div>
-        <div className="flex min-w-0 items-center justify-end gap-2">
-          {lineups.away.formation ? (
-            <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-black text-white/80">
-              {lineups.away.formation}
-            </span>
-          ) : null}
-          <span className="truncate text-right text-[10.5px] font-black uppercase tracking-wide text-white/80">
-            {awayName}
-          </span>
-          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#ff6b6b]" />
-        </div>
-      </div>
-
-      {/* Terrain vertical interactif */}
-      <div className="relative w-full overflow-hidden rounded-[22px] border border-white/10 bg-[#0d2417] shadow-[0_14px_32px_rgba(0,0,0,0.45)]" style={{ aspectRatio: "3 / 4.25" }}>
-        {/* Pelouse & tracés SVG */}
-        <svg
-          viewBox="0 0 300 425"
-          preserveAspectRatio="none"
-          className="absolute inset-0 h-full w-full"
-          aria-hidden="true"
-        >
-          {/* Bandes de pelouse */}
-          {Array.from({ length: 10 }).map((_, i) => (
-            <rect
-              key={i}
-              x={0}
-              y={i * 42.5}
-              width={300}
-              height={42.5}
-              fill={i % 2 === 0 ? "#0e2619" : "#112c1d"}
-            />
-          ))}
-          {/* Lignes du terrain */}
-          <g stroke="rgba(255,255,255,0.2)" strokeWidth="1.2" fill="none">
-            <rect x="10" y="10" width="280" height="405" rx="3" />
-            <line x1="10" y1="212.5" x2="290" y2="212.5" />
-            <circle cx="150" cy="212.5" r="34" />
-            <circle cx="150" cy="212.5" r="2" fill="rgba(255,255,255,0.35)" />
-            {/* Surface haut (extérieur) */}
-            <rect x="68" y="10" width="164" height="58" />
-            <rect x="108" y="10" width="84" height="21" />
-            <path d="M 118 68 A 34 34 0 0 0 182 68" />
-            {/* Surface bas (domicile) */}
-            <rect x="68" y="357" width="164" height="58" />
-            <rect x="108" y="394" width="84" height="21" />
-            <path d="M 118 357 A 34 34 0 0 1 182 357" />
-          </g>
-        </svg>
-
-        {/* Joueurs positionnés */}
-        {allPlaced.map(({ player, side, xPct, yPct }, idx) => {
-          const isHome = side === "home";
-          const teamLabel = isHome ? homeName : awayName;
-          const goals = player.stats?.goals ?? 0;
-          const assists = player.stats?.assists ?? 0;
-          const yc = player.stats?.yellowCards ?? 0;
-          const rc = player.stats?.redCards ?? 0;
-
-          return (
-            <button
-              key={`${side}-${player.id ?? player.name}-${idx}`}
-              type="button"
-              onClick={() => onSelectPlayer(player, teamLabel, side)}
-              style={{ left: `${xPct}%`, top: `${yPct}%` }}
-              className="group absolute z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center focus:outline-none"
-              title={`${player.name} (${player.position ?? "—"}) — Voir stats et blessures`}
-            >
-              <div className="relative">
-                <span
-                  className={`flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-black shadow-[0_3px_10px_rgba(0,0,0,0.55)] ring-2 transition-transform duration-150 group-hover:scale-110 group-active:scale-95 ${
-                    isHome
-                      ? "bg-neon text-black ring-black/60"
-                      : "bg-[#191b22] text-white ring-[#ff6b6b]"
-                  }`}
-                >
-                  {player.jersey ?? "•"}
-                </span>
-                {/* Badges buts / passes / cartons si live/terminé */}
-                {goals > 0 ? (
-                  <span className="absolute -right-2 -top-1.5 rounded-full bg-white px-1 text-[8px] font-black text-black shadow">
-                    ⚽{goals > 1 ? goals : ""}
-                  </span>
-                ) : null}
-                {assists > 0 ? (
-                  <span className="absolute -left-2 -top-1.5 rounded-full bg-neon px-1 text-[8px] font-black text-black shadow">
-                    P{assists > 1 ? assists : ""}
-                  </span>
-                ) : null}
-                {rc > 0 ? (
-                  <span className="absolute -bottom-0.5 -right-1 h-2.5 w-2 rounded-[2px] bg-[#ff4d4d] ring-1 ring-black" />
-                ) : yc > 0 ? (
-                  <span className="absolute -bottom-0.5 -right-1 h-2.5 w-2 rounded-[2px] bg-[#ffd43b] ring-1 ring-black" />
-                ) : null}
-              </div>
-              <span className="mt-0.5 max-w-[64px] truncate rounded bg-black/75 px-1.5 py-[1px] text-[9px] font-bold leading-tight text-white shadow">
-                {shortSurname(player)}
-              </span>
-            </button>
-          );
-        })}
       </div>
 
       <p className="text-center text-[10px] font-semibold text-white/40">
@@ -447,14 +498,20 @@ export function FootballPitch({
                   className="flex items-center justify-between gap-2 rounded-xl bg-black/35 px-2.5 py-2 text-left transition-colors hover:bg-black/55"
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/10 text-[9.5px] font-black text-white/80">
-                      {p.jersey ?? "—"}
-                    </span>
+                    <PlayerAvatar
+                      player={p}
+                      photoUrl={photos[p.name]}
+                      isHome={benchTab === "home"}
+                      size="bench"
+                    />
                     <div className="min-w-0">
-                      <p className="truncate text-[10.5px] font-bold text-white/90">{p.shortName}</p>
+                      <p className="truncate text-[10.5px] font-bold text-white/90">
+                        {p.jersey ? <span className="mr-1 text-white/45">{p.jersey}</span> : null}
+                        {p.shortName}
+                      </p>
                       <p className="text-[9px] font-semibold uppercase text-white/40">
                         {p.position ?? "—"}
-                        {p.subbedIn ? " · Entré" : ""}
+                        {p.subbedIn ? " · ↑ Entré" : ""}
                       </p>
                     </div>
                   </div>

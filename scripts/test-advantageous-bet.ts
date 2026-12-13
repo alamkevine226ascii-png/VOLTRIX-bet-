@@ -203,8 +203,66 @@ const away3421: TeamLineup = {
 const placedAway = placeTeamPlayers(away3421, "away");
 check("placeTeamPlayers extérieur tactique dans la moitié supérieure (y < 50)", placedAway.length === 11 && placedAway.every((p) => p.yPct >= 5 && p.yPct < 50));
 
+// 6. Cas réel Al Nassr (4-2-3-1 avec pivots LM/RM fp=4/8 + AM-L/AM/AM-R + F)
+const alNassr: TeamLineup = {
+  teamId: "19784",
+  teamName: "Al Nassr",
+  formation: "4-2-3-1",
+  source: "current",
+  subs: [],
+  starters: [
+    { id: "301748", name: "Bento", shortName: "Bento", jersey: "24", position: "G", formationPlace: 1, starter: true, subbedIn: false, subbedOut: false },
+    { id: "256667", name: "Abdulelah Al-Amri", shortName: "A. Al-Amri", jersey: "5", position: "CD-L", formationPlace: 6, starter: true, subbedIn: false, subbedOut: false },
+    { id: "277306", name: "Mohamed Simakan", shortName: "M. Simakan", jersey: "3", position: "CD-R", formationPlace: 5, starter: true, subbedIn: false, subbedOut: false },
+    { id: "379993", name: "Awad Aman", shortName: "A. Aman", jersey: "70", position: "LB", formationPlace: 3, starter: true, subbedIn: false, subbedOut: false },
+    { id: "331918", name: "Nawaf Boushal", shortName: "N. Boushal", jersey: "12", position: "RB", formationPlace: 2, starter: true, subbedIn: false, subbedOut: false },
+    { id: "276350", name: "João Félix", shortName: "J. Félix", jersey: "79", position: "AM", formationPlace: 10, starter: true, subbedIn: false, subbedOut: false },
+    { id: "183466", name: "Samú Costa", shortName: "S. Costa", jersey: "11", position: "LM", formationPlace: 4, starter: true, subbedIn: false, subbedOut: false },
+    { id: "404665", name: "Rakan Al Ghamdi", shortName: "R. Al Ghamdi", jersey: "56", position: "RM", formationPlace: 8, starter: true, subbedIn: false, subbedOut: false },
+    { id: "22774", name: "Cristiano Ronaldo", shortName: "C. Ronaldo", jersey: "7", position: "F", formationPlace: 9, starter: true, subbedIn: false, subbedOut: false },
+    { id: "169797", name: "Sadio Mané", shortName: "S. Mané", jersey: "10", position: "AM-L", formationPlace: 11, starter: true, subbedIn: false, subbedOut: false },
+    { id: "309275", name: "Ângelo Gabriel", shortName: "Â. Gabriel", jersey: "20", position: "AM-R", formationPlace: 7, starter: true, subbedIn: false, subbedOut: false },
+  ],
+};
+const placedNsr = placeTeamPlayers(alNassr, "home");
+const costa = placedNsr.find((p) => p.player.jersey === "11")!;
+const ghamdi = placedNsr.find((p) => p.player.jersey === "56")!;
+const felix = placedNsr.find((p) => p.player.jersey === "79")!;
+const ronaldo = placedNsr.find((p) => p.player.jersey === "7")!;
+const mane = placedNsr.find((p) => p.player.jersey === "10")!;
+
+check(
+  "Al Nassr 4-2-3-1 : pivots (Costa & Al Ghamdi) sont sur la même ligne sous les 3 AM",
+  Math.abs(costa.yPct - ghamdi.yPct) < 0.01 && costa.yPct > felix.yPct + 7,
+  `pivots y=${costa.yPct.toFixed(1)}% vs Félix y=${felix.yPct.toFixed(1)}%`,
+);
+check(
+  "Al Nassr 4-2-3-1 : Ronaldo est nettement devant Félix (écart >= 7% verticalement)",
+  ronaldo.yPct < felix.yPct - 7,
+  `Ronaldo y=${ronaldo.yPct.toFixed(1)}% vs Félix y=${felix.yPct.toFixed(1)}%`,
+);
+check(
+  "Al Nassr 4-2-3-1 : Mané (AM-L) à gauche de Félix (AM), Gabriel à droite",
+  mane.xPct < felix.xPct && felix.xPct < (placedNsr.find((p) => p.player.jersey === "20")!.xPct),
+);
+
+// Vérifie distance minimale entre tous les joueurs (en px sur terrain 360×780)
+let minDistPx = Infinity;
+for (let i = 0; i < placedNsr.length; i++) {
+  for (let j = i + 1; j < placedNsr.length; j++) {
+    const dx = ((placedNsr[i].xPct - placedNsr[j].xPct) / 100) * 360;
+    const dy = ((placedNsr[i].yPct - placedNsr[j].yPct) / 100) * 780;
+    minDistPx = Math.min(minDistPx, Math.hypot(dx, dy));
+  }
+}
+check(
+  "Al Nassr 4-2-3-1 : distance minimale entre joueurs >= 70px (zéro chevauchement)",
+  minDistPx >= 70,
+  `minDist=${minDistPx.toFixed(1)}px`,
+);
+
 if (failures > 0) {
-  console.error(`\n${failures} test(s) en échec.`);
   process.exit(1);
 }
+
 console.log("\n=== TOUS LES TESTS AVANTAGEUX & COMPOSITION PASSENT ===");

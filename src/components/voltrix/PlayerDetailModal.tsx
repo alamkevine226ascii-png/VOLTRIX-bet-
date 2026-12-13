@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Activity, AlertCircle, Loader2, ShieldAlert, X } from "lucide-react";
+import { fetchPlayerPhotos } from "@/lib/foot/player-photos";
 import {
   fetchPlayerDetail,
   type EspnInjury,
@@ -65,7 +66,21 @@ export function PlayerDetailModal({
   onClose: () => void;
 }) {
   const [loaded, setLoaded] = useState<{ forId: string; data: PlayerDetail | null } | null>(null);
+  const [wikiPhoto, setWikiPhoto] = useState<{ forName: string; url: string | null } | null>(null);
   const [failedImgUrl, setFailedImgUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const targetName = selected.name;
+    let active = true;
+    fetchPlayerPhotos([targetName])
+      .then((m) => {
+        if (active) setWikiPhoto({ forName: targetName, url: m[targetName] ?? null });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selected.name]);
 
   useEffect(() => {
     const targetId = selected.id;
@@ -85,7 +100,8 @@ export function PlayerDetailModal({
 
   const loading = Boolean(selected.id) && loaded?.forId !== selected.id;
   const data = selected.id && loaded?.forId === selected.id ? loaded.data : null;
-  const imgFailed = Boolean(data?.headshot && failedImgUrl === data.headshot);
+  const photoSrc = data?.headshot ?? (wikiPhoto?.forName === selected.name ? wikiPhoto.url : null);
+  const imgFailed = Boolean(photoSrc && failedImgUrl === photoSrc);
 
   const fallbackInjuries = extraInjuries.map((inj) => ({
     status: inj.status ?? "Absent / Incertain",
@@ -127,12 +143,12 @@ export function PlayerDetailModal({
 
         {/* En-tête joueur */}
         <div className="flex items-center gap-3.5 rounded-2xl bg-ink-3 p-3.5">
-          {data?.headshot && !imgFailed ? (
+          {photoSrc && !imgFailed ? (
             <img
-              src={data.headshot}
+              src={photoSrc}
               alt={displayName}
-              onError={() => setFailedImgUrl(data.headshot ?? null)}
-              className="h-14 w-14 shrink-0 rounded-2xl bg-black/40 object-cover ring-1 ring-white/15"
+              onError={() => setFailedImgUrl(photoSrc)}
+              className="h-14 w-14 shrink-0 rounded-2xl bg-black/40 object-cover object-top ring-1 ring-white/15"
             />
           ) : (
             <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-neon font-display text-[22px] text-black">

@@ -132,6 +132,7 @@ export interface LineupPlayer {
   jersey: string | null;
   position: string | null;
   formationPlace: number | null;
+  headshot?: string | null;
   starter: boolean;
   subbedIn: boolean;
   subbedOut: boolean;
@@ -593,7 +594,7 @@ interface RawSummaryRosterItem {
   subbedIn?: boolean;
   subbedOut?: boolean;
   position?: { abbreviation?: string; displayName?: string };
-  athlete?: { id?: string; displayName?: string; shortName?: string };
+  athlete?: { id?: string; displayName?: string; shortName?: string; headshot?: { href?: string } };
   stats?: Array<{ name?: string; value?: number }>;
 }
 
@@ -628,6 +629,7 @@ function mapRosterPlayer(p: RawSummaryRosterItem): LineupPlayer | null {
     jersey: p.jersey ? String(p.jersey) : null,
     position: p.position?.abbreviation ?? null,
     formationPlace,
+    headshot: p.athlete?.headshot?.href ?? null,
     starter: Boolean(p.starter),
     subbedIn: Boolean(p.subbedIn),
     subbedOut: Boolean(p.subbedOut),
